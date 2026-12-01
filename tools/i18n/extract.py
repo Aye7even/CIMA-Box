@@ -48,7 +48,7 @@ def balanced(text, start):
             if depth==0: return text[start+1:i]
         i+=1
     return ''
-calls = ['featureCard','para','bullet','pendingBar','chip','keyBox','guideLink','buttonPair','setupTitle','setupStepLine','setupCard','setupPageRow','T','TF','fieldLabel','note','heading','cardTitle','subheading','button','toggleRow','sliderF','sliderI','beginPanel','colorRow','statusLine','apiKeyField','setStatus','fail']
+calls = ['featureCard','para','bullet','pendingBar','chip','keyBox','guideLink','buttonPair','setupTitle','setupStepLine','setupCard','setupPageRow','T','TF','fieldLabel','note','heading','cardTitle','subheading','button','toggleRow','sliderF','sliderI','beginPanel','colorRow','statusLine','apiKeyField','setStatus','fail','section','moreRow','tileButton','panel','sliderHeader']
 found=[]
 def scan_file(name, which):
     text=open(src+name).read()
@@ -61,6 +61,12 @@ def scan_file(name, which):
         end=text.index('};', m.end()); 
         for s in literals(text[m.end():end]): found.append(s)
 scan_file('ui.cpp', calls)
+# lists of choices kept as small tables (a name, a line about it...): every text in them is shown
+_tables=open(src+'ui.cpp').read()
+for _table in ['kHearWays', 'kModels', 'kSizes', 'kOpts', 'kRateWords', 'kTakes']:
+    for _m in re.finditer(r'(?<![A-Za-z0-9_])'+_table+r'\[\d*\] = \{', _tables):
+        for _s in literals(_tables[_m.end():_tables.index('};', _m.end())]):
+            if _s and not _s.startswith('##'): found.append(_s)
 _ui=open(src+'ui.cpp').read()
 for _name in ['const KeyGuideText kKeyGuides', 'const char* top[]', 'const char* sub[]', 'for (const char* miss : {']:
     _i=_ui.index(_name); _j=_ui.index('};' if not _name.startswith('for') else '})', _i)
@@ -76,6 +82,8 @@ _v=open(src+'vroverlay.cpp').read()
 for _line in _v.splitlines():
     if 'st.button =' in _line: found += literals(_line)
 found += ['Connecting to SteamVR']
+# Local Voice: words picked at run time, and the models' names and one-line descriptions (qwen.cpp)
+found += ["Install", "Activate", "Yes, uninstall", "Compact", "Full", "The smallest. For cards with 6 GB, or when a game needs the room.", "The small model at full precision.", "The larger model: steadier and closer to your voice. For cards with 8 GB or more.", "The larger model at full precision. For cards with 12 GB or more."]
 # the 3.0 frame: sidebar, page titles, Home, quick toggles
 scan_file('ui3.inl', calls + ['navRow', 'sectionCard', 'sentenceWithChips', 'languageName', 'usageBigNumbers', 'usageKey'])
 _u3=open(src+'ui3.inl').read()

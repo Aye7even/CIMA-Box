@@ -34,6 +34,7 @@ struct ListenSettings {
     int pace = kPaceBalanced;
     int focus = kFocusAll;
     bool tellApart = true;           // label different speakers inside one caption
+    int hearWith = 0;                // who writes the captions: 0 the service in use, 1 ElevenLabs, 2 Fish Audio, 3 this PC
     bool showOriginal = true;
     bool onlyOtherLanguages = false; // hide speech that is already in toLang
     bool chatbox = false;            // also send captions to VRChat's chatbox over OSC
@@ -73,7 +74,8 @@ struct ListenState {
 
 struct ListenConfig {
     ListenSettings s;
-    std::string apiKey;        // ElevenLabs
+    std::string apiKey;        // of the service that writes the captions
+    int hearService = -1;      // which that is: -1 the mode in use, 0 ElevenLabs, 1 this PC, 2 Fish Audio
     TranslateSetup translate;  // service, keys, AI settings (Listen always translates faithfully)
     // Features page
     std::vector<WordFix> words;          // personal word list

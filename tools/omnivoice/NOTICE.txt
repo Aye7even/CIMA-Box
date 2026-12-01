@@ -1,0 +1,35 @@
+OmniVoice for CIMA Box
+======================
+
+This folder holds OmniVoice, made by the k2-fsa team (Xiaomi), converted to ONNX
+for CIMA Box with the scripts in the CIMA Box source (tools/omnivoice).
+
+  Model:  https://huggingface.co/k2-fsa/OmniVoice
+  Code:   https://github.com/k2-fsa/OmniVoice  (Apache License 2.0)
+  Paper:  "OmniVoice: Towards Omnilingual Zero-Shot Text-to-Speech with Diffusion
+          Language Models", https://arxiv.org/abs/2604.00688
+
+The model itself (speech.onnx, speech.onnx.data, default_voice.read) is licensed
+by its makers under Creative Commons Attribution-NonCommercial (CC BY-NC),
+because of the data it was trained on. It may not be used commercially.
+https://creativecommons.org/licenses/by-nc/4.0/
+
+The parts that turn sound into codes and codes into sound (listen.onnx,
+sound.onnx) are the Higgs Audio v2 Tokenizer.
+
+  Built with Higgs Materials licensed from Boson AI USA, Inc., Copyright (c)
+  Boson AI USA, Inc., All Rights Reserved.
+
+  Boson Higgs Audio 2 is licensed under the Boson Higgs Audio 2 Community
+  License, Copyright (c) Boson AI USA, Inc. All Rights Reserved.
+
+  Meta Llama 3 is licensed under the Meta Llama 3 Community License, Copyright
+  (c) Meta Platforms, Inc. All Rights Reserved.
+
+The full text of the Boson Higgs Audio 2 Community License is in
+LICENSE-higgs-audio.txt, next to this file. The Meta Llama 3 Community License
+it is based on is at https://llama.meta.com/llama3/license/
+
+The makers ask that the model is not used to clone a voice without that
+person's permission, to impersonate anyone, or for fraud. Use your own voice, or
+one you have been given leave to use.

@@ -43,6 +43,19 @@ struct Transcript {
     std::vector<SpeakerTurn> turns;  // in spoken order; empty when nothing was said
 };
 
+// Local Voice: while set, hearing, speaking and the voice changer never go to ElevenLabs. What this
+// PC can't do then fails with a message saying so, and isn't sent out instead.
+void setLocalOnly(bool on);
+bool localOnly();
+// Local Voice can speak through a voice-cloning program running on this PC that the user set up
+// themself, instead of its built-in voices. CIMA Box sends it each line
+// the way OpenAI's "audio/speech" request does, which these programs' servers answer, and plays the
+// WAV that comes back. `url` empty = the built-in voices.
+void setLocalVoiceServer(const std::string& url, const std::string& model, const std::string& voice);
+bool localVoiceServer();
+// Local Voice has a model ready that speaks in a voice cloned from a recording (OmniVoice or Qwen3-TTS).
+bool localCloneReady();
+
 // Receives the generated audio as it streams in, in the requested output_format (see voiceout.h).
 using AudioSink = ByteSink;
 
@@ -54,6 +67,9 @@ public:
     std::string apiKey;
     Http http;  // set http.cancel to abort a running request
     int useFeature = 6;  // UseFeature (usagecount.h) this connection's requests count under; 6 = other
+    // Who hears for this connection: -1 the mode in use (the usual), 0 ElevenLabs, 1 this PC, 2 Fish Audio.
+    // Listen sets it when its captions are to be written by another service than the mode's.
+    int service = -1;
 
     // Opens the HTTPS connection ahead of time so the next request skips the handshake.
     void warm();

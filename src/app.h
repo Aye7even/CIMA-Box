@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "fish.h"
 #include "appaudio.h"
 #include "eleven.h"
 #include "extras.h"
@@ -17,18 +18,35 @@
 #include "cleansound.h"
 #include "soundid.h"
 #include "voiceid.h"
+#include "hear.h"
+#include "speak.h"
+#include "voicematch.h"
+#include "chatter.h"
+#include "qwen.h"
+
+// Local Voice's models that speak in a voice cloned from a recording: 4 OmniVoice (chatter.h), 5 Qwen3-TTS (qwen.h).
+inline bool clonesVoice(int localEngine) { return localEngine == 4 || localEngine == 5; }
+// The learning rates offered for fine-tuning Qwen3-TTS. The fourth is its makers' default.
+inline constexpr double kTuneRates[5] = {2e-6, 5e-6, 1e-5, 2e-5, 5e-5};
 #include "pcspecs.h"
 #include "updater.h"
 #include "usage.h"
 
 enum Engine { kVoiceChanger = 0, kRespeak = 1, kTranslate = 2 };
+// Where the voice work is done. The two are kept apart: in ElevenLabs mode nothing installed on this
+// PC is used for hearing or speaking, and in Local Voice nothing is sent to ElevenLabs.
+enum RunMode { kModeEleven = 0, kModeLocal = 1, kModeFish = 2 };  // who hears and speaks: only ever one of them
+// Local Voice's first way of sounding like a recording (OpenVoice's tone converter, voicematch.h) and the
+// voice changer built on it. Off: it only shifts the tone of another voice and didn't sound good enough to
+// stand for the app. The code stays for the recordings (the next cloning engine needs them too).
+constexpr bool kCloneLocally = false;
 enum Activation { kVoiceActivity = 0, kPushToTalk = 1 };
-enum Page { kPageVoice = 0, kPageListen = 1, kPageVR = 2, kPageSettings = 3, kPageText = 4, kPageFeatures = 5, kPageHome = 6, kPageUsage = 7 };
+enum Page { kPageVoice = 0, kPageListen = 1, kPageVR = 2, kPageSettings = 3, kPageText = 4, kPageFeatures = 5, kPageHome = 6, kPageUsage = 7, kPageLocal = 8 };
 // Who you are talking to, as chosen. Auto = the last person who spoke (guessed from their voice).
 enum TalkingTo { kTalkAuto = 0, kTalkUnknown = 1, kTalkMan = 2, kTalkWoman = 3, kTalkGroup = 4, kTalkCount = 5 };
 // Where cimabox.json is kept (Settings > About).
 enum SettingsPlace { kPlaceSettingsFolder = 0, kPlaceDocuments = 1, kPlaceProgram = 2 };
-enum ChatboxShow { kShowSaid = 0, kShowSpoken = 1, kShowBoth = 2 };
+enum ChatboxShow { kShowSaid = 0, kShowSpoken = 1, kShowBoth = 2, kShowCustom = 3 };
 
 // The one-time notice about costs. Raise it when the notice says something new: everyone sees it once more.
 const int kUsageNotice = 1;
@@ -73,15 +91,18 @@ struct Settings {
     bool spendWarn = true;
     int spendCredits = 20000;          // ElevenLabs credits
     float spendDollars = 1.0f;         // Claude, Gemini and OpenAI together, US$
+    float spendFish = 1.0f;            // Fish Audio, US$ at its list prices
+    int spendDeepl = 100000;           // DeepL, letters sent
+    int spendMicrosoft = 200000;       // Microsoft, letters sent
     bool spendStop = false;            // also switch off talking and listening when reached             // Text page: say it with the voice (else only the chatbox and the feed)
     int chatboxShow = 0;               // ChatboxShow
+    std::string chatboxFormat = "{spoken}\n({said})";  // kShowCustom: the person's own layout
     int translateService = 0;          // TranslateService: My voice and Text (and Listen, unless it has its own)
     int listenService = -1;            // TranslateService for Listen's captions (and screen translation); -1 = the same
     int captionService() const { return listenService >= 0 ? listenService : translateService; }
     std::string deeplKey;
     std::string claudeKey, geminiKey, openaiKey;  // AI translation (natural, slang-aware)
     std::string msKey, msRegion;  // Microsoft Translator: an optional free backup (2 million characters a month)
-    std::string betaKey;  // beta access (updater.h): a key for the private beta releases, "" = none
     bool aiBackup = true;         // with keys for two AIs, the other one covers lines the chosen one misses
     std::string claudeModel = "claude-haiku-5-5";
     std::string geminiModel = "gemini-3.5-flash-lite";
@@ -124,6 +145,33 @@ struct Settings {
     float thresholdDb = -40.f;
     int holdMs = 350;
     int sentenceWaitMs = 900;          // a pause mid-sentence: wait this long for the rest (0 = off)
+    bool showAll = false;              // off = Simple view: help text cut to its first sentence, side extras put away
+    // Fish Audio (fish.h): its key, and the voice and model picked while it was the mode. The voice and model
+    // in use (voiceId, ttsModel) are always the current mode's; the other one's are kept here meanwhile.
+    std::string betaKey;  // beta access (updater.h): a key for the private beta releases, "" = none
+    std::string fishKey, fishVoiceId, fishModel = "s2.1-pro";
+    std::vector<std::pair<std::string, std::string>> fishVoices;  // Fish Audio voices added by their ID: the ID, and the name given to it
+    std::string elevenVoiceId, elevenTtsModel;
+    int runMode = kModeEleven;         // RunMode: ElevenLabs, or everything on this PC (hear.h, speak.h)
+    int engineEleven = kTranslate;     // the engine picked in ElevenLabs mode, put back on returning to it (Local Voice is Translate only)
+    int localEngine = -1;              // Local Voice speaks with: 4 OmniVoice (chatter.h), 5 Qwen3-TTS (qwen.h); -1 not picked yet
+    std::string qwenModel;             // Qwen3-TTS, Custom profile: the model file that speaks (qwen.h's ids)
+    bool qwenOnCard = true;            // Qwen3-TTS runs on the graphics card
+    bool qwenCloser = true;            // Qwen3-TTS continues from the recording's own words when they are known
+    float qwenTemp = 0.9f, qwenTopP = 1.0f, qwenRepeat = 1.05f;  // how Qwen3-TTS picks each sound (QwenSampling)
+    int qwenTopK = 50;
+    bool tuneLarge = false;            // Qwen3-TTS fine-tuning (QwenTune): start from the 1.7B model
+    int tuneEpochs = 3, tuneBatch = 2; // ...times through the recordings, recordings per step
+    int tuneLr = 3;                    // ...the learning rate, as a place in kTuneRates
+    int omniPasses = 12;               // OmniVoice: how many passes it fills a line in (8 quicker, 12, 16, 32 best); a tenth of a second each
+    bool hearOnCard = false;           // Local Voice hears with Many languages on the graphics card (when that download is there)
+    int omniProfile = -1;              // Local Voice's performance profile: 0 Gaming, 1 Balanced, 2 Quality, 3 Custom (every setting by hand); -1 not picked yet
+    bool omniLong = false;             // OmniVoice goes by ten seconds of the recording instead of five (closer to the voice, slower)
+    std::string localTtsUrl = "http://127.0.0.1:8004/v1/audio/speech";  // where that program listens
+    std::string localTtsModel, localTtsVoice;                            // what it is asked for
+    int hearModel = kHearFast;         // Local Voice: which hearing model to use (HearModel)
+    bool localMatch = true;            // Local Voice: make its voice sound like the learned recording (voicematch.h)
+    int localVoice = 0;                // Local Voice: which of its ten voices
     bool liveStt = false;              // live transcription: your voice goes to ElevenLabs while you talk
     int maxSeconds = 12;
     int pttKey = 0;
@@ -173,7 +221,9 @@ enum KeyGuide { kGuideEleven = 0, kGuideDeepL, kGuideGemini, kGuideClaude, kGuid
 constexpr int kSetupLocal = 100;  // setupAi: no key, a model on this PC instead
 enum GuidePicture {
     kPicEleven1 = 0, kPicEleven2, kPicEleven3, kPicDeepL, kPicGemini, kPicClaude,
-    kPicOpenAI1, kPicOpenAI2, kPicOpenAI3, kPicOpenAI4, kPicOpenAI5, kPicCount
+    kPicOpenAI1, kPicOpenAI2, kPicOpenAI3, kPicOpenAI4, kPicOpenAI5,
+    kPicAppSwitch, kPicAppLocal,  // pictures of CIMA Box itself, for the setup
+    kPicCount
 };
 struct GuidePic {
     uint64_t texture = 0;
@@ -244,6 +294,7 @@ struct UiModel {
     uint64_t pictureTexture = 0;      // Settings > Look: the background picture, 0 = none
     float pictureW = 0, pictureH = 0;
     std::string pictureMsg;           // why a picture couldn't be used
+    std::vector<std::string> pictures;  // the pictures in the "backgrounds" folder, by file name
     bool captionsOnly = false;        // compact always-on-top view
     bool mini = false;                // the mini window: My voice at a glance, always on top
     VrState vr;                       // SteamVR overlay status
@@ -253,16 +304,35 @@ struct UiModel {
     bool previewEmpty = true;
     int talkingResolved = kListenerUnknown;  // Addressee the translation uses right now
     bool talkingGuessed = false;             // ...guessed from the last speaker's voice (Auto)
-    bool firstRun = false;                   // no ElevenLabs key yet: show the getting-started steps
+    bool firstRun = false;                   // the voice service in use isn't set up yet: show the getting-started steps
     UpdateState update;                      // GitHub updates
     bool updatesConfigured = false;          // this build knows where updates come from
-    std::string betaNote;                    // what the last look at the beta releases found
     bool olderOpen = false;                  // Settings: the list of earlier versions is showing
     PcSpecs pc;                              // this PC's graphics card and memory, to rate the local models
     SoundIdState soundPack;                  // the laugh and cough recogniser: downloaded? downloading?
     CleanSoundState cleanPack;               // voice detection and noise removal for Listen: downloaded? downloading?
     VoiceIdState voicePack;                  // the voice fingerprint pack: downloaded? downloading?
     bool voicePackAsk = false;               // "Delete it?" is showing
+    HearState hearPack;                      // hearing on this PC: downloaded? downloading?
+    bool keepHeard = false;                  // Local Voice, for testing: save every heard phrase (not remembered between runs)
+    int keptHeard = 0;                       // how many are saved
+    int hearPackAsk = -1;                    // the hearing model whose "Remove it?" is showing (-1 = none)
+    SpeakState speakPack;                    // speaking on this PC: downloaded? downloading?
+    bool speakPackAsk = false;               // "Remove it?" is showing
+    std::string betaNote;                    // what the last look at the beta releases found
+    fish::Status fishLink;                   // Fish Audio's connection, as its last answer found it
+    int omniRecommended = 1;                 // the performance profile that suits this PC's graphics card
+    std::string fishCredit;                  // what's left on the Fish Audio account, in dollars ("" = not read yet)
+    std::string fishProblem;                 // why it couldn't be read
+    ChatterState omniPack;                   // OmniVoice on this PC: downloaded? loading? which recordings?
+    QwenState qwen;                          // Qwen3-TTS on this PC: which files are there, what is loaded
+    std::string qwenUse;                     // the Qwen3-TTS file the profile speaks with
+    bool qwenAsk = false;                    // "Remove it?" is showing
+    std::string qwenWordsEdit, qwenWordsOf;  // the recording's words while they are being edited, and whose they are
+    bool chatterPackAsk = false;             // "Remove it?" is showing
+    MatchState matchPack;                    // voice matching: downloaded? downloading? a voice learned?
+    bool matchPackAsk = false;               // "Remove it?" is showing
+    float voiceRecLeft = 0;                  // seconds recorded so far by "Record my voice" (0 = not recording)
     LocalState local;                        // models on this PC: what's downloaded, downloading, loaded
     std::string localDeletePick;             // the model picked to delete, waiting for the second press
     std::string localView;                   // the local model showing in the Model dropdown
@@ -280,6 +350,8 @@ struct UiModel {
     std::string logPath;                     // cimabox.log
     long long sessionCredits = -1;           // ElevenLabs credits used since start (-1 = can't tell)
     double sessionDollars = 0;               // Claude + Gemini + OpenAI since start
+    double sessionFish = 0;                  // Fish Audio since start, US$ at its list prices
+    long long sessionDeepl = 0, sessionMicrosoft = 0;  // letters sent to each since start
     std::string spendAlert;                  // the spending limit was reached: what to say
     bool spendStopped = false;               // ... and talking and listening were switched off
     bool scrollToSpend = false;              // Settings: show the spending limit part
@@ -345,10 +417,30 @@ struct UiActions {
     bool checkUpdates = false, installUpdate = false, openSettingsFolder = false;
     bool listOlder = false;                  // look up the earlier versions
     int voicePack = 0;  // the voice fingerprint pack: 1 download, 2 stop, 3 delete
+    int chatterPack = 0;  // OmniVoice: 21 download, 22 stop, 23 remove
+    std::string qwenGet, qwenStop, qwenRemove;  // Qwen3-TTS: a model file to download, stop downloading, or delete
+    bool qwenRemoveAll = false;                 // ...all of it, the engine too
+    bool qwenTuneWrite = false, qwenTuneOpen = false, qwenTuneAdd = false;  // fine-tuning: write the training folder, open it, add a trained model
+    std::string qwenWordsOf, qwenWords;         // a recording, and the words to keep for it
+    int matchPack = 0;  // voice matching: 1 download, 2 stop, 3 remove
+    bool pickVoiceSample = false;  // choose the recording to sound like
+    bool recordVoiceSample = false;  // or record the microphone for it (up to 30 seconds)
+    std::string recordMood;          // with it: "" a new recording, or the mood ("lively", "soft") of a take for the recording in use
+    bool stopVoiceRecording = false;  // enough: use what was recorded
+    std::string useVoiceSample, forgetVoiceSample;  // a learned voice to switch to, or to delete
+    std::string playVoiceSample;                    // a recording to play back in the headphones
+    std::string renameVoiceFrom, renameVoiceTo;     // a learned voice's new name
+    bool openKeptHeard = false, forgetKeptHeard = false;  // the folder of saved phrases: show it, empty it
+    int speakPack = 0;  // speaking on this PC: 1 download, 2 stop, 3 remove, 4 add Chinese
+    int hearPack = 0;   // hearing on this PC: 1 download Fast, 2 stop, 3 remove Fast, 4 download Many languages, 5 remove Many languages, 6 / 7 download / remove telling speakers apart
     std::string localDownload, localCancel, localRemove;  // a local model to download, stop downloading, delete
     bool localRemoveRetired = false;                      // delete every downloaded model that's no longer offered
     std::string installOlder;                // go back to this version and restart
+    std::string chatboxTest;                 // send this to VRChat's chatbox now ("Send a test message")
+    bool unloadAndClose = false;             // end every local model and engine, and close the app
     bool pickPicture = false, clearPicture = false;  // Settings > Look
+    bool openPictures = false;        // open the "backgrounds" folder
+    std::string usePicture;           // use this picture from the "backgrounds" folder
     int setSettingsPlace = -1;  // SettingsPlace picked in Settings > About
     std::string sendText;       // Text page: say this
     std::string testSound;      // setup: say this once, nowhere but the output

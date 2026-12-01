@@ -10,7 +10,7 @@
 #include <vector>
 
 // The services on the Usage page.
-enum UseService { kUseEleven = 0, kUseClaude, kUseGemini, kUseOpenAI, kUseDeepL, kUseMicrosoft, kUseLocal, kUseServices };
+enum UseService { kUseEleven = 0, kUseClaude, kUseGemini, kUseOpenAI, kUseDeepL, kUseMicrosoft, kUseLocal, kUseFish, kUseServices };
 
 // What a request was for.
 enum UseFeature {

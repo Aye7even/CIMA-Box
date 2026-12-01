@@ -112,6 +112,48 @@ Notes:
 - GitHub allows 60 update checks an hour per internet connection without logging in, far more than
   one check per start needs.
 
+### Test versions
+
+Test versions go to a private repository beside the public one, `YOUR-NAME/YOUR-REPO-beta`. Nothing public
+changes, and no source is uploaded: only the built files. A tester pastes a key into Settings > Updates >
+Beta access key, and from then on their updates and every optional download come from the newest test
+release. The key is a GitHub fine-grained token that can read that one repository's contents and nothing else.
+
+The private repository holds the same source and the same release workflow, with the signing key as its
+own `UPDATE_SIGNING_KEY` secret. Two ways to make a test version:
+
+**On GitHub.** Set the version in `CMakeLists.txt`, add its section to `CHANGELOG.md`, commit, then tag and
+push to the private repository only:
+
+        git push beta main
+        git tag v3.2.1
+        git push beta v3.2.1
+
+The workflow builds, signs and publishes there, and carries over any optional download it couldn't make
+from the test release before. Use a version higher than the last one: the app only offers a newer number.
+"Run workflow" on the Actions tab builds and signs without publishing anything, to check a build first.
+A private repository's workflow minutes come out of the account's monthly allowance, and Windows machines
+count double.
+
+**On your own PC**, when GitHub's build isn't wanted:
+
+1. Build with the public repository as the update address (the app adds `-beta` itself), with
+   `update_key.txt` in the project folder:
+
+        cmake -B build-rel -DCIMA_UPDATE_REPO=YOUR-NAME/YOUR-REPO
+        cmake --build build-rel --config Release --target cimabox
+
+2. Sign it with your private key, as the workflow does:
+
+        openssl dgst -sha256 -sign update_private_key.pem -out build-rel/Release/CIMABox.exe.sig build-rel/Release/CIMABox.exe
+
+3. Make a release in the private repository (not a pre-release: the app reads "latest") with `CIMABox.exe`,
+   `CIMABox.exe.sig`, `CIMABox-windows.zip`, and **every** optional download the app can ask for. A file the
+   test release doesn't have can't be downloaded by testers at all; it is not fetched from the public release.
+
+The optional downloads are the files the workflow's pack steps make (the hearing, speaking, voice matching,
+OmniVoice and Qwen3-TTS files, and the three small packs).
+
 ## Interface translations
 
 The built-in tables are in `tools/i18n/` (one JSON per language). After changing the

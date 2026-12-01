@@ -1,13 +1,22 @@
 #include "eleven.h"
+
+#include "fish.h"
 #include <chrono>
 #include <future>
 #include "core.h"
 
 #include "applog.h"
 #include "usagecount.h"
+#include "hear.h"
+#include "speak.h"
+#include "voicematch.h"
+#include "chatter.h"
+#include "qwen.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstring>
+#include <mutex>
 #include <cmath>
 #include <nlohmann/json.hpp>
 
@@ -81,6 +90,7 @@ std::string trimmed(const std::string& s) {
 }  // namespace
 
 void Eleven::warm() {
+    if (fishOnly()) return;  // (Fish Audio's connection opens with the first request)
     if (apiKey.empty()) return;
     // Both connections at once. One that doesn't answer in 3 s is dropped, and the real request
     // opens a new one instead of waiting on it.
@@ -101,6 +111,7 @@ void Eleven::warm() {
 }
 
 bool Eleven::listVoices(std::vector<Voice>& out, std::string& err) {
+    if (fishOnly()) return fish::voices(http, out, err);
     HttpRequest r;
     r.url = std::string(kBase) + "/v1/voices";
     r.timeoutSec = 20;
@@ -122,6 +133,10 @@ bool Eleven::listVoices(std::vector<Voice>& out, std::string& err) {
 }
 
 bool Eleven::listModels(std::vector<Model>& out, std::string& err) {
+    if (fishOnly()) {
+        fish::models(out);
+        return true;
+    }
     HttpRequest r;
     r.url = std::string(kBase) + "/v1/models";
     r.timeoutSec = 20;
@@ -143,9 +158,100 @@ bool Eleven::listModels(std::vector<Model>& out, std::string& err) {
     return true;
 }
 
+namespace {
+std::atomic<bool> gLocalOnly{false};
+const char* const kNoHearing = "Local Voice: hearing isn't set up. Open \"Local Voice\" and download it, or switch to ElevenLabs.";
+}  // namespace
+void setLocalOnly(bool on) { gLocalOnly = on; }
+bool localOnly() { return gLocalOnly; }
+
+namespace {
+std::mutex gServerMtx;
+std::string gServerUrl, gServerModel, gServerVoice;
+
+// The sound in a WAV file as 16-bit mono at `rate`. Plain 16-bit and float files, any number of channels.
+bool wavTo(const std::string& wav, int rate, std::vector<int16_t>& out) {
+    if (wav.size() < 44 || wav.compare(0, 4, "RIFF") != 0 || wav.compare(8, 4, "WAVE") != 0) return false;
+    auto u16 = [&](size_t at) { return uint32_t(uint8_t(wav[at])) | uint32_t(uint8_t(wav[at + 1])) << 8; };
+    auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+    uint32_t format = 0, channels = 0, bits = 0, inRate = 0;
+    for (size_t at = 12; at + 8 <= wav.size();) {
+        uint32_t size = u32(at + 4);
+        const size_t body = at + 8;
+        if (wav.compare(at, 4, "fmt ") == 0 && body + 16 <= wav.size()) {
+            format = u16(body);
+            channels = u16(body + 2);
+            inRate = u32(body + 4);
+            bits = u16(body + 14);
+            if (format == 0xFFFE && body + 26 <= wav.size()) format = u16(body + 24);
+        } else if (wav.compare(at, 4, "data") == 0) {
+            if (!channels || inRate < 8000 || !((format == 1 && bits == 16) || (format == 3 && bits == 32))) return false;
+            size = std::min<uint32_t>(size, uint32_t(wav.size() - body));  // a server that streams writes the size as "unknown"
+            const size_t frame = size_t(bits / 8) * channels, frames = size / frame;
+            std::vector<float> mono(frames);
+            for (size_t f = 0; f < frames; ++f) {
+                double sum = 0;
+                for (uint32_t ch = 0; ch < channels; ++ch) {
+                    const size_t p = body + f * frame + ch * (bits / 8);
+                    if (format == 3) { float v; std::memcpy(&v, wav.data() + p, 4); sum += v; }
+                    else sum += double(int16_t(u16(p))) / 32768.0;
+                }
+                mono[f] = float(sum / channels);
+            }
+            out.resize(size_t(double(frames) * rate / inRate));
+            for (size_t k = 0; k < out.size(); ++k) {
+                const double pos = double(k) * inRate / rate;
+                const size_t i0 = std::min(frames - 1, size_t(pos)), i1 = std::min(frames - 1, i0 + 1);
+                const float v = mono[i0] + (mono[i1] - mono[i0]) * float(pos - double(i0));
+                out[k] = int16_t(std::max(-1.f, std::min(1.f, v)) * 32767.f);
+            }
+            return frames > 0;
+        }
+        at = body + size + (size & 1);
+    }
+    return false;
+}
+}  // namespace
+
+void setLocalVoiceServer(const std::string& url, const std::string& model, const std::string& voice) {
+    std::lock_guard<std::mutex> lk(gServerMtx);
+    gServerUrl = url;
+    gServerModel = model;
+    gServerVoice = voice;
+}
+bool localVoiceServer() {
+    std::lock_guard<std::mutex> lk(gServerMtx);
+    return !gServerUrl.empty();
+}
+
 bool Eleven::speechToSpeech(const std::string& voiceId, const std::string& modelId, const VoiceSettings& vs,
                             bool removeNoise, const std::vector<int16_t>& pcm, const AudioSink& sink, std::string& err,
                             const std::string& outputFormat, const std::vector<int16_t>* fullPcm, int fullRate) {
+    if (fishOnly()) {  // Fish Audio has no voice changer, and nothing goes to ElevenLabs instead
+        err = "Fish Audio has no voice changer. Use Translate or Re-speak, or switch to ElevenLabs for Changer";
+        return false;
+    }
+    if (gLocalOnly) {
+        // Local Voice: your phrase, remade in the voice of the recording that's picked (voicematch.h). Nothing is uploaded.
+        VoiceMatch* vm = voiceMatchEngine();
+        if (!vm || !vm->ready()) { err = "Local Voice: the voice changer needs a recording to change your voice into. Pick one of your recordings as the voice."; return false; }
+        const std::vector<int16_t>& in = fullPcm && fullRate > 0 && !fullPcm->empty() ? *fullPcm : pcm;
+        const int inRate = &in == &pcm ? 16000 : fullRate;
+        std::vector<float> mine(in.size()), changed;
+        for (size_t k = 0; k < in.size(); ++k) mine[k] = float(in[k]) / 32768.f;
+        if (!vm->convert(mine.data(), mine.size(), inRate, 200, changed)) { err = "Local Voice couldn't change that phrase (it may be too short)"; return false; }  // 200: "my own voice", learned from the first phrase
+        const int rate = outputFormat.rfind("pcm_", 0) == 0 ? std::max(8000, std::atoi(outputFormat.c_str() + 4)) : 0;
+        if (!rate) { err = "Local Voice: the sound format isn't one it makes"; return false; }
+        std::vector<int16_t> out(size_t(double(changed.size()) * rate / VoiceMatch::kRate));
+        for (size_t k = 0; k < out.size(); ++k) {
+            const double at = double(k) * VoiceMatch::kRate / rate;
+            const size_t i0 = std::min(changed.size() - 1, size_t(at)), i1 = std::min(changed.size() - 1, i0 + 1);
+            const float v = changed[i0] + (changed[i1] - changed[i0]) * float(at - double(i0));
+            out[k] = int16_t(std::max(-1.f, std::min(1.f, v)) * 32767.f);
+        }
+        if (!out.empty()) sink(reinterpret_cast<const char*>(out.data()), out.size() * sizeof(int16_t));
+        return true;
+    }
     json settings = {{"stability", vs.stability}, {"similarity_boost", vs.similarity},
                      {"style", vs.style}, {"use_speaker_boost", vs.speakerBoost}};
     std::vector<HttpPart> parts;
@@ -173,11 +279,38 @@ bool Eleven::speechToSpeech(const std::string& voiceId, const std::string& model
     return true;
 }
 
+// What is uploaded to be written down. The speech services charge by the second, the quiet at the end included:
+// a phrase arrives with up to 0.4 s of it, and a clip needs a little quiet after its last word or that word tends
+// to be lost. So the quiet is cut back to where the sound stops, and 0.3 s is left in all.
+static std::vector<int16_t> forUpload(const std::vector<int16_t>& pcm) {
+    int peak = 0;
+    for (const int16_t v : pcm) peak = std::max(peak, std::abs(int(v)));
+    const int quiet = std::max(120, peak / 50);  // 34 dB under the loudest moment: soft word endings stay
+    size_t end = pcm.size();
+    while (end > 0 && std::abs(int(pcm[end - 1])) < quiet) --end;
+    if (end == 0) end = pcm.size();  // nothing stands out: left as it is
+    std::vector<int16_t> out(pcm.begin(), pcm.begin() + long(std::min(pcm.size(), end + size_t(16000) * 12 / 100)));
+    out.resize(out.size() + size_t(16000) * 18 / 100, 0);
+    return out;
+}
+
 bool Eleven::transcribe(const std::vector<int16_t>& pcm, const std::string& languageCode, std::string& text,
                         std::string& detectedLanguage, std::string& err, std::vector<HeardToken>* tokens) {
-    // A clip that stops dead on the last syllable tends to lose its final word; give it room to end.
-    std::vector<int16_t> padded(pcm);
-    padded.resize(padded.size() + 16000 * 3 / 10, 0);
+    const bool viaFish = service < 0 ? fishOnly() : service == 2, viaLocal = service < 0 ? gLocalOnly.load() : service == 1;
+    if (viaFish) {
+        Transcript t;
+        if (!fish::hear(http, useFeature, forUpload(pcm), languageCode, false, false, t, tokens, err)) return false;
+        text = t.text;
+        detectedLanguage = t.language;
+        return true;
+    }
+    if (viaLocal) {  // Local Voice: words only, no laughs or sighs, and nothing uploaded
+        if (tokens) tokens->clear();
+        Hear* h = hearEngine();
+        if (!h || !h->ready()) { err = kNoHearing; return false; }
+        return h->transcribe(pcm, languageCode, text, detectedLanguage, err);
+    }
+    const std::vector<int16_t> padded = forUpload(pcm);
     const std::string key = trimmed(apiKey);
     if (key.empty()) { err = "Add your ElevenLabs API key first"; return false; }
     std::string body;
@@ -200,9 +333,10 @@ bool Eleven::transcribe(const std::vector<int16_t>& pcm, const std::string& lang
         r.parts = &parts;
         r.headers.push_back("xi-api-key: " + key);
         r.timeoutSec = 20;  // a phrase is a few seconds of audio: anything near this is stuck, not working
-        // If the answer is slow once the audio is sent, a second copy goes out on the other connection
-        // and the first answer is used. Same audio, same settings: only the waiting changes.
-        const int wait = sttWaitMs_ > 0 ? std::max(900, std::min(3000, sttWaitMs_ * 2 + 300)) : 1500;
+        // If no answer has come four seconds after the audio was sent, the connection is taken to be stuck and a
+        // second copy goes out on the other one. (Not sooner: an answer that is merely slow still comes, and
+        // two copies that both arrive are both paid for.)
+        const int wait = std::max(4000, sttWaitMs_ * 3);
         std::string bodies[2], errs[2];
         long statuses[2] = {0, 0};
         int answered[2] = {0, 0};
@@ -268,9 +402,34 @@ bool Eleven::transcribe(const std::vector<int16_t>& pcm, const std::string& lang
 
 bool Eleven::transcribeTurns(const std::vector<int16_t>& pcm, const std::string& languageCode, bool tellSpeakersApart,
                              Transcript& out, std::string& err, bool events, bool labels) {
+    const bool viaFish = service < 0 ? fishOnly() : service == 2, viaLocal = service < 0 ? gLocalOnly.load() : service == 1;
+    if (viaFish) return fish::hear(http, useFeature, forUpload(pcm), languageCode, tellSpeakersApart, events || labels, out, nullptr, err);
     out = Transcript();
-    std::vector<int16_t> padded(pcm);
-    padded.resize(padded.size() + 16000 * 3 / 10, 0);  // room for the last word to end
+    if (viaLocal) {  // Local Voice: everything as one voice, and nothing uploaded
+        Hear* h = hearEngine();
+        if (!h || !h->ready()) { err = kNoHearing; return false; }
+        std::vector<HearTurn> turns;
+        if (tellSpeakersApart && h->canTellApart() && h->transcribeTurns(pcm, languageCode, turns, out.language, err)) {
+            int most = 0;
+            for (const HearTurn& t : turns) {
+                SpeakerTurn st;
+                st.speaker = t.speaker;
+                st.text = t.text;
+                st.start = t.start;
+                st.end = t.end;
+                out.turns.push_back(st);
+                out.text += (out.text.empty() ? "" : " ") + t.text;
+                most = std::max(most, t.speaker);
+            }
+            out.speakers = most + 1;
+            return true;
+        }
+        err.clear();
+        if (!h->transcribe(pcm, languageCode, out.text, out.language, err)) return false;
+        if (!out.text.empty()) out.turns.push_back({0, out.text});
+        return true;
+    }
+    const std::vector<int16_t> padded = forUpload(pcm);
 
     std::string body;
     for (int attempt = 0;; ++attempt) {
@@ -374,9 +533,88 @@ bool Eleven::transcribeTurns(const std::vector<int16_t>& pcm, const std::string&
     return true;
 }
 
+bool localCloneReady() {
+    return (chatterEngine() && chatterEngine()->ready()) || (qwenEngine() && qwenEngine()->ready());
+}
+
 bool Eleven::textToSpeech(const std::string& voiceId, const std::string& modelId, const VoiceSettings& vs,
                           const std::string& text, const std::string& languageCode, const AudioSink& sink,
                           std::string& err, const std::string& outputFormat) {
+    if (fishOnly()) return fish::speak(http, useFeature, voiceId, modelId, vs, text, languageCode, sink, err, outputFormat);
+    // Local Voice, with its own voice: `voiceId` and the voice settings other than speed don't apply.
+    // shortcut: only where the language is given (Translate); Re-speak sends none, so Local Voice is Translate only until it passes one.
+    if (QwenVoice* q = gLocalOnly ? qwenEngine() : nullptr; q && q->ready()) {
+        // Local Voice with Qwen3-TTS: the line in the voice of the recording that's picked, handed on as it is made.
+        // A language it doesn't speak goes on to OmniVoice when that is installed.
+        if (q->speaks(languageCode)) {
+            const int rate = outputFormat.rfind("pcm_", 0) == 0 ? std::max(8000, std::atoi(outputFormat.c_str() + 4)) : 0;
+            if (!rate) { err = "Local Voice: the sound format isn't one it makes"; return false; }
+            return q->say(text, languageCode, rate, sink, err, http.cancel);
+        }
+        if (Chatter* other = chatterEngine(); !other || !other->ready()) {
+            err = "Qwen3-TTS doesn't speak this language. It speaks Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish; "
+                  "install OmniVoice on the Local Voice page for the others";
+            return false;
+        }
+    }
+    if (Chatter* ch = gLocalOnly ? chatterEngine() : nullptr; ch && ch->ready() && ch->speaks(languageCode)) {
+        // Local Voice with OmniVoice: the line in the voice of the recording that's picked. (A language it doesn't read here goes on to the built-in voice.)
+        const int rate = outputFormat.rfind("pcm_", 0) == 0 ? std::max(8000, std::atoi(outputFormat.c_str() + 4)) : 0;
+        if (!rate) { err = "Local Voice: the sound format isn't one it makes"; return false; }
+        std::vector<int16_t> pcm;
+        ch->setSpeed(vs.speed);
+        if (!ch->say(text, languageCode, rate, pcm, err, http.cancel)) return false;
+        if (!pcm.empty()) sink(reinterpret_cast<const char*>(pcm.data()), pcm.size() * sizeof(int16_t));
+        return true;
+    }
+    if (gLocalOnly && localVoiceServer()) {
+        std::string url, model, voice;
+        {
+            std::lock_guard<std::mutex> lk(gServerMtx);
+            url = gServerUrl;
+            model = gServerModel;
+            voice = gServerVoice;
+        }
+        const int rate = outputFormat.rfind("pcm_", 0) == 0 ? std::max(8000, std::atoi(outputFormat.c_str() + 4)) : 0;
+        if (!rate) { err = "Local Voice: the sound format isn't one it makes"; return false; }
+        std::string answer;
+        long status = 0;
+        // With the language first, for the programs that speak several. One that refuses a field it doesn't know gets the line again without it.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            json j = {{"model", model.empty() ? std::string("tts-1") : model}, {"input", text}, {"voice", voice}, {"response_format", "wav"}, {"speed", vs.speed}};
+            if (attempt == 0 && !languageCode.empty()) j["language"] = languageCode.substr(0, languageCode.find('-'));
+            const std::string payload = j.dump();
+            HttpRequest r;
+            r.url = url;
+            r.headers.push_back("Content-Type: application/json");
+            r.body = &payload;
+            r.timeoutSec = 60;
+            answer.clear();
+            status = 0;
+            if (!http.perform(r, status, answer, err)) {
+                if (err != "cancelled") err = "Local Voice couldn't reach your voice program at " + url + ". Is it running?";
+                return false;
+            }
+            if (status == 200 || languageCode.empty() || (status != 400 && status != 422)) break;
+        }
+        std::vector<int16_t> pcm;
+        if (status != 200) { err = "Your voice program answered with an error (" + std::to_string(status) + "): " + answer.substr(0, 160); return false; }
+        if (!wavTo(answer, rate, pcm)) { err = "Your voice program didn't send back sound CIMA Box can play (it has to be a WAV file)"; return false; }
+        if (!pcm.empty()) sink(reinterpret_cast<const char*>(pcm.data()), pcm.size() * sizeof(int16_t));
+        return true;
+    }
+    if (gLocalOnly) {
+        Speak* sp = speakEngine();
+        if (!sp || !sp->ready()) { err = "Local Voice: speaking isn't set up. Open \"Local Voice\" and download it, or switch to ElevenLabs."; return false; }
+        if (languageCode.empty()) { err = "Local Voice needs to know the language. Set the language you speak or type in, instead of detecting it."; return false; }
+        if (!sp->speaks(languageCode)) { err = "Local Voice can't speak this language yet. Pick another one, or switch to ElevenLabs."; return false; }
+        std::vector<int16_t> pcm;
+        const int rate = outputFormat.rfind("pcm_", 0) == 0 ? std::max(8000, std::atoi(outputFormat.c_str() + 4)) : 0;
+        if (!rate) { err = "Local Voice: the sound format isn't one it makes"; return false; }
+        if (!sp->say(text, languageCode, vs.speed, rate, pcm, err)) return false;
+        if (!pcm.empty()) sink(reinterpret_cast<const char*>(pcm.data()), pcm.size() * sizeof(int16_t));
+        return true;
+    }
     json settings;
     if (contains(modelId, "v4")) {
         // v4 / v4 Turbo expose only stability and similarity.

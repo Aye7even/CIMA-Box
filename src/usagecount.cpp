@@ -33,7 +33,7 @@ UseAmount UseTotals::service(int s) const {
 
 namespace {
 
-const char* const kServiceKeys[kUseServices] = {"elevenlabs", "claude", "gemini", "openai", "deepl", "microsoft", "local"};
+const char* const kServiceKeys[kUseServices] = {"elevenlabs", "claude", "gemini", "openai", "deepl", "microsoft", "local", "fish"};
 const char* const kFeatureKeys[kUseFeatures] = {"my_voice", "captions", "live", "check", "ear", "changer", "other"};
 
 std::mutex gMx;

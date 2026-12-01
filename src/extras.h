@@ -54,6 +54,14 @@ struct FeatureSettings {
     std::vector<std::string> aroundLanguages;  // languages around you: limits it for Listen
     int previewMs = 0;             // a moment to cancel before the voice speaks (0 = off)
     int cancelKey = 0;
+    // ---- VRChat chatbox (what it shows is with the voice settings: chatbox, chatboxShow, chatboxFormat)
+    bool chatTyping = false;       // the typing dots above the avatar while a line is on its way
+    bool chatSound = false;        // VRChat's notification sound with each message
+    int chatClearSec = 0;          // take a message down after this many seconds (0 = VRChat's own time)
+    std::string chatBefore, chatAfter;  // put at the start and at the end of every message
+    bool chatCut = false;          // a line too long for one message: only its first part (else in parts)
+    int chatPartMs = 4000;         // in parts: how long each part stays up
+    int chatPort = 9000;           // VRChat's OSC input port
     bool best = false;             // translations: bigger models, more time
     bool genderFromWords = true;   // "I'm tired" in their language says more than their voice
 

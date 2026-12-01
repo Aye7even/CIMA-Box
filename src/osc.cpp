@@ -1,5 +1,7 @@
 #include "osc.h"
 
+#include <mutex>
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -66,10 +68,66 @@ std::string chatboxPair(const std::string& topIn, const std::string& underIn, si
     return top + "\n(" + shortened(under, room - 3) + ")";
 }
 
-std::string oscChatboxPacket(const std::string& text) {
+namespace {
+std::mutex gStyleMutex;
+ChatboxStyle gStyle;
+}  // namespace
+
+void setChatboxStyle(const ChatboxStyle& style) {
+    std::lock_guard<std::mutex> lk(gStyleMutex);
+    gStyle = style;
+}
+ChatboxStyle chatboxStyle() {
+    std::lock_guard<std::mutex> lk(gStyleMutex);
+    return gStyle;
+}
+std::string chatboxWrap(const std::string& text, const std::string& before, const std::string& after) {
+    return (before.empty() ? std::string() : before + " ") + text + (after.empty() ? std::string() : " " + after);
+}
+size_t chatboxRoom(const std::string& before, const std::string& after) {
+    const size_t taken = (before.empty() ? 0 : utf8Chars(before) + 1) + (after.empty() ? 0 : utf8Chars(after) + 1);
+    return taken + 24 > OscOut::kChatboxChars ? 24 : OscOut::kChatboxChars - taken;  // (always room for a few words)
+}
+size_t chatboxRoom() {
+    const ChatboxStyle s = chatboxStyle();
+    return chatboxRoom(s.before, s.after);
+}
+std::string chatboxNext(std::string& rest) {
+    const ChatboxStyle s = chatboxStyle();
+    std::string page = chatboxPage(rest, chatboxRoom(s.before, s.after));
+    if (s.cut) rest.clear();
+    return page;
+}
+
+std::string chatboxCustom(std::string format, const std::string& said, const std::string& spoken, const std::string& language) {
+    auto fill = [&](const std::string& mark, const std::string& with) {
+        for (size_t at = format.find(mark); at != std::string::npos; at = format.find(mark, at + with.size()))
+            format.replace(at, mark.size(), with);
+    };
+    fill("{said}", said);
+    fill("{spoken}", spoken);
+    fill("{language}", language);
+    return format;
+}
+
+std::string chatboxPage(std::string& rest, size_t maxChars) {
+    std::string page;
+    if (utf8Chars(rest) <= maxChars) {
+        page.swap(rest);
+        return page;
+    }
+    page = clipUtf8(rest, maxChars - 1);
+    const size_t gap = page.find_last_of(" \n");
+    if (gap != std::string::npos && gap > page.size() / 2) page.resize(gap);  // between words, when that isn't far back
+    rest.erase(0, page.size());
+    rest.erase(0, rest.find_first_not_of(" \n"));
+    return page + "\xE2\x80\xA6";
+}
+
+std::string oscChatboxPacket(const std::string& text, bool sound) {
     std::string p;
     oscString(p, "/chatbox/input");
-    oscString(p, ",sTF");  // string, true (send now, don't open the keyboard), false (no sound)
+    oscString(p, sound ? ",sTT" : ",sTF");  // string, true (send now, don't open the keyboard), then the notification sound or not
     oscString(p, text);
     return p;
 }
@@ -91,16 +149,30 @@ OscOut::~OscOut() {
 #endif
 }
 
-bool OscOut::chatbox(const std::string& text, int port) {
+bool OscOut::chatbox(const std::string& text) {
+    const ChatboxStyle s = chatboxStyle();
+    return send(oscChatboxPacket(clipUtf8(chatboxWrap(text, s.before, s.after), kChatboxChars), s.sound));
+}
+
+bool OscOut::clear() { return send(oscChatboxPacket(std::string(), false)); }
+
+bool OscOut::typing(bool on) {
+    std::string p;
+    oscString(p, "/chatbox/typing");
+    oscString(p, on ? ",T" : ",F");
+    return send(p);
+}
+
+bool OscOut::send(const std::string& packet) {
 #ifdef _WIN32
     if (sock_ == intptr_t(INVALID_SOCKET)) return false;
 #else
     if (sock_ < 0) return false;
 #endif
-    const std::string packet = oscChatboxPacket(clipUtf8(text, kChatboxChars));
+    const int port = chatboxStyle().port;
     sockaddr_in to = {};
     to.sin_family = AF_INET;
-    to.sin_port = htons(static_cast<unsigned short>(port));
+    to.sin_port = htons(static_cast<unsigned short>(port > 0 && port < 65536 ? port : kVrchatPort));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 #ifdef _WIN32
     return sendto(SOCKET(sock_), packet.data(), int(packet.size()), 0, reinterpret_cast<const sockaddr*>(&to), int(sizeof(to))) >= 0;

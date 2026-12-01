@@ -23,6 +23,7 @@
 #include "emotion.h"
 #include "hotkey.h"
 #include "i18n.h"
+#include "osc.h"
 #include "changelog.h"
 #include "translate.h"
 
@@ -234,18 +235,58 @@ void fieldLabel(const char* text) {
 }
 
 void voicePackRows(UiModel& m, UiActions& act);
+void runOnThisPc(UiModel& m, UiActions& act, int part);
 
 // CIMA Box's Discord server: questions, tips, and news about updates ("Join our Discord" in the
 // sidebar and in Settings > About).
 const char* const kDiscordUrl = "https://discord.gg/QMM6tASKwc";
 void subheading(const char* text);
 
+extern UiModel* gUi;  // the page state, set each frame (defined further down)
 // Small muted help text. Translated when the whole text is a known one.
 void note(const std::string& text, const ImVec4& color = kMuted) {
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.9f);
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(T(text));
+    // Ordinary help text is kept short: its first sentence in the Simple view, its first two with everything shown.
+    // The whole of it is a hover away. Warnings and status lines (any other colour) are never cut.
+    std::string shown = T(text);
+    bool wasCut = false;
+    // A long opening has a shorter line written for it (briefs.inl), shown in the Simple view while the app is in English.
+    static const std::map<std::string, const char*> kBriefs = {
+#include "briefs.inl"
+    };
+    const auto brief = gUi && !gUi->cfg.showAll && shown == text ? kBriefs.find(text) : kBriefs.end();
+    if (brief != kBriefs.end() && color.x == kMuted.x && color.y == kMuted.y && color.z == kMuted.z) {
+        shown = brief->second;
+        wasCut = true;
+    } else if (gUi && color.x == kMuted.x && color.y == kMuted.y && color.z == kMuted.z) {
+        size_t from = 0, cutAt = std::string::npos;
+        for (int left = gUi->cfg.showAll ? 2 : 1; left > 0; --left) {
+            size_t next = std::string::npos;
+            for (const char* stop : {". ", "\xE3\x80\x82"}) {
+                const size_t at = shown.find(stop, from);
+                if (at != std::string::npos && at > from + 12) next = std::min(next, at + (stop[0] == '\xE3' ? 3 : 1));
+            }
+            if (next == std::string::npos) { cutAt = std::string::npos; break; }
+            cutAt = next;
+            from = next;
+        }
+        if (cutAt != std::string::npos && cutAt + 1 < shown.size()) {
+            shown.resize(cutAt);
+            wasCut = true;
+        }
+    }
+    ImGui::TextUnformatted(shown.c_str());
+    if (wasCut && ImGui::IsItemHovered()) {
+        ImGui::PopFont();
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(em() * 26.f);
+        ImGui::TextUnformatted(T(text));
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.9f);
+    }
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     ImGui::PopFont();
@@ -277,6 +318,7 @@ bool button(const char* label, bool primary = false, float width = -FLT_MIN) {
         ImGui::PushStyleColor(ImGuiCol_Text, kOnSignal);
     }
     const bool pressed = ImGui::Button(T(label), ImVec2(width, 0));
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     if (primary) ImGui::PopStyleColor(4);
     return pressed;
 }
@@ -294,7 +336,19 @@ void drawSwitch(ImVec2 pos, float h, bool on, bool hovered, ImGuiID animId) {
 }
 
 // A label on the left, a switch on the right; the whole row is clickable.
+// Fish Audio mode: the settings that are ElevenLabs' own, and so aren't shown. (Fish Audio has no live
+// transcription or voice changer, and its voices have no stability, similarity or style to set.)
+bool hiddenWithFish(const char* label) {
+    if (!gUi || gUi->cfg.runMode != kModeFish) return false;
+    static const char* const k[] = {"Live transcription", "Say each sentence as soon as it's finished", "Start translating before I finish talking",
+                                    "Speaker boost", "Remove background noise", "Set clone strength", "Stability", "Similarity", "Style"};
+    for (const char* one : k)
+        if (std::strcmp(one, label) == 0) return true;
+    return false;
+}
+
 bool toggleRow(const char* label, bool* v) {
+    if (hiddenWithFish(label)) return false;
     const bool glow = jumpAnchor(label);
     ImGui::PushID(label);
     const float w = ImGui::GetContentRegionAvail().x;
@@ -308,6 +362,7 @@ bool toggleRow(const char* label, bool* v) {
     if (glow) jumpGlow(p, ImVec2(p.x + w, p.y + h));
     const bool pressed = ImGui::InvisibleButton("##row", ImVec2(w, h));
     if (pressed) *v = !*v;
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x, p.y + (h - ts.y) * 0.5f), col(kText), text.c_str(), nullptr, room);
     drawSwitch(ImVec2(p.x + w - sh * 1.8f, p.y + (h - sh) * 0.5f), sh, *v, ImGui::IsItemHovered(), ImGui::GetID("##anim"));
     ImGui::PopID();
@@ -341,6 +396,7 @@ bool segmented(const char* id, const char* const* labels, int count, int* value,
             changed = true;
         }
         const bool selected = *value == i, hovered = ImGui::IsItemHovered();
+        if (hovered && !selected) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (selected) dl->AddRectFilled(a, b, col(kSignal), r - 1);
         else if (hovered) dl->AddRectFilled(a, b, col(kFieldHover), r - 1);
         const std::string text = shown(labels[i]);
@@ -394,6 +450,7 @@ void sliderOverlay(float t) {
 }
 
 bool sliderF(const char* label, float* v, float lo, float hi, const char* fmt, float shownScale = 1.f) {
+    if (hiddenWithFish(label)) return false;
     char buf[64];
     std::snprintf(buf, sizeof(buf), TF(fmt), *v * shownScale);
     const bool glow = jumpAnchor(label);
@@ -450,12 +507,19 @@ bool deviceCombo(const char* id, const std::vector<std::string>& list, std::stri
     return changed;
 }
 
+// Whether the voice in use can clone a voice in this language. (Only Qwen3-TTS, on Local Voice, is limited: to ten.)
+bool clonedHere(const char* languageCode) {
+    return !gUi || gUi->cfg.runMode != kModeLocal || gUi->cfg.localEngine != 5 || QwenVoice::speaks(languageCode);
+}
+
 // Language picker with a search box. With `model`, languages that model can't speak are marked.
 void languageCombo(const char* id, std::string& code, bool allowAuto, const std::string& model = std::string()) {
     static std::map<std::string, std::string> filters;  // one search per picker
     std::string& filter = filters[id];
     const Language* cur = findLanguage(code);
-    const bool onlyV3V4 = !model.empty() && !modelTakesTags(model);  // v3/v4 speak them all; others ~32
+    // The language you are translated into, while Qwen3-TTS is the voice: only the ten it clones a voice in.
+    const bool qwenOnly = gUi && &code == &gUi->cfg.targetLang && gUi->cfg.runMode == kModeLocal && gUi->cfg.localEngine == 5;
+    const bool onlyV3V4 = !qwenOnly && !model.empty() && !modelTakesTags(model);  // v3/v4 speak them all; others ~32
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo(id, cur ? cur->name : allowAuto ? T("Detect automatically") : T("Pick a language"), ImGuiComboFlags_HeightLarge)) {
         if (ImGui::IsWindowAppearing()) {
@@ -467,7 +531,7 @@ void languageCombo(const char* id, std::string& code, bool allowAuto, const std:
         if (allowAuto && filter.empty() && ImGui::Selectable(T("Detect automatically"), cur == nullptr)) code.clear();
         int shown = 0;
         for (const Language& l : languages()) {
-            if (!languageMatches(l, filter)) continue;
+            if (!languageMatches(l, filter) || (qwenOnly && !QwenVoice::speaks(l.code))) continue;
             ++shown;
             ImGui::PushID(l.code);
             if (ImGui::Selectable(l.name, cur == &l)) code = l.code;
@@ -478,7 +542,14 @@ void languageCombo(const char* id, std::string& code, bool allowAuto, const std:
             ImGui::PopID();
         }
         if (shown == 0) ImGui::TextColored(kMuted, TF("No language matches \"%s\"."), filter.c_str());
+        else if (qwenOnly && filter.empty()) ImGui::TextColored(kMuted, "%s", T("The languages Qwen3-TTS clones a voice in."));
         ImGui::EndCombo();
+    }
+    if (qwenOnly && cur && !QwenVoice::speaks(cur->code)) {
+        char b[256];
+        std::snprintf(b, sizeof(b), TF(gUi->omniPack.stage == kChatterInstalled ? "%s is spoken by OmniVoice. Qwen3-TTS clones a voice in the languages listed here."
+                                                                                : "Qwen3-TTS can't speak %s. Pick one of the languages listed here."), cur->name);
+        note(b, kBusy);
     }
     if (onlyV3V4 && cur && !cur->everyModel) {
         char b[256];
@@ -502,11 +573,73 @@ bool sampleButton(const char* id, const Voice& v, const UiModel& m, float size) 
     return pressed;
 }
 
+// Local Voice's ten voices, in the model's own order. Told apart by measuring each one's pitch: the
+// first five are women's voices (190 to 220 Hz), the last five men's (100 to 155 Hz).
+const char* const kLocalVoices[Speak::kVoices] = {"Female 1 (highest)", "Female 2", "Female 3", "Female 4", "Female 5 (lowest)",
+                                                  "Male 1 (highest)",   "Male 2",   "Male 3",   "Male 4",   "Male 5 (deepest)"};
+
+extern UiActions* gAct;  // this frame's actions (defined further down)
+void voiceCombo(UiModel& m);
 void voiceCombo(UiModel& m) {
     Settings& c = m.cfg;
+    if (c.runMode == kModeLocal && clonesVoice(c.localEngine)) {  // a cloning model: the voice that comes with it, or one of your recordings
+        const MatchState& vm = m.matchPack;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::BeginCombo("##chattervoice", vm.voiceName.empty() ? T("The voice that comes with it") : vm.voiceName.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable(T("The voice that comes with it"), vm.voiceName.empty()) && gAct) gAct->useVoiceSample = "\x01";
+            if (!vm.voices.empty()) ImGui::TextDisabled("%s", T("My recordings"));
+            for (const std::string& name : vm.voices)
+                if (ImGui::Selectable(name.c_str(), name == vm.voiceName) && gAct) gAct->useVoiceSample = name;
+            ImGui::EndCombo();
+        }
+        return;
+    }
+    if (c.runMode == kModeLocal && c.localEngine == 1) {  // a voice program on this PC: its voice, by name
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        ImGui::InputTextWithHint("##servervoice", T("The voice's name in your voice program"), &c.localTtsVoice);
+        return;
+    }
+    if (c.runMode == kModeLocal) {  // Local Voice has its own ten voices, not the ElevenLabs list
+        const float side = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - side - ImGui::GetStyle().ItemSpacing.x);
+        c.localVoice = std::max(0, std::min(Speak::kVoices - 1, c.localVoice));
+        // A recording as the voice: the built-in voice speaks, then it's remade to sound like the recording.
+        const MatchState& vm = m.matchPack;
+        static const std::vector<std::string> kNone;
+        const std::vector<std::string>& recordings = kCloneLocally ? vm.voices : kNone;
+        const bool mine = kCloneLocally && c.localMatch && !vm.voiceName.empty();
+        if (ImGui::BeginCombo("##localvoice", mine ? vm.voiceName.c_str() : T(kLocalVoices[c.localVoice]), ImGuiComboFlags_HeightLarge)) {
+            if (!recordings.empty()) ImGui::TextDisabled("%s", T("My recordings"));
+            for (const std::string& name : recordings)
+                if (ImGui::Selectable(name.c_str(), mine && name == vm.voiceName)) {
+                    c.localMatch = true;
+                    if (gAct) gAct->useVoiceSample = name;
+                }
+            if (!recordings.empty()) ImGui::TextDisabled("%s", T("Built in"));
+            for (int i = 0; i < Speak::kVoices; ++i)
+                if (ImGui::Selectable(T(kLocalVoices[i]), !mine && i == c.localVoice)) {
+                    c.localVoice = i;
+                    c.localMatch = false;
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        // Hear it: a line in this voice (and in your matched voice, when that's on), in your headphones only.
+        if (ImGui::ArrowButton("##hearlocal", ImGuiDir_Right)) m.previewWanted = m.previewing == "local" ? "stop" : "local";
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Hear this voice"));
+        return;
+    }
+    // Fish Audio: the voices added by their ID come first, under the names they were given.
+    std::vector<Voice> withAdded;
+    if (c.runMode == kModeFish && !c.fishVoices.empty()) {
+        for (const auto& added : c.fishVoices) withAdded.push_back(Voice{added.first, added.second, T("added by you"), std::string()});
+        for (const Voice& v : m.voices)
+            if (std::none_of(c.fishVoices.begin(), c.fishVoices.end(), [&](const auto& added) { return added.first == v.id; })) withAdded.push_back(v);
+    }
+    const std::vector<Voice>& listed = withAdded.empty() ? m.voices : withAdded;
     std::string current = c.voiceId.empty() ? T("Pick a voice") : c.voiceId;
     const Voice* picked = nullptr;
-    for (const Voice& v : m.voices)
+    for (const Voice& v : listed)
         if (v.id == c.voiceId) { current = v.name; picked = &v; }
     const float side = ImGui::GetFrameHeight();
     const bool canHear = picked && !picked->previewUrl.empty();
@@ -516,7 +649,7 @@ void voiceCombo(UiModel& m) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##filter", T("Search voices"), &m.voiceFilter);
         const float rowH = ImGui::GetTextLineHeight();
-        for (const Voice& v : m.voices) {
+        for (const Voice& v : listed) {
             if (!m.voiceFilter.empty() && !containsNoCase(v.name, m.voiceFilter)) continue;
             ImGui::PushID(v.id.c_str());
             const float w = ImGui::GetContentRegionAvail().x - (v.previewUrl.empty() ? 0.f : rowH + ImGui::GetStyle().ItemSpacing.x);
@@ -537,6 +670,70 @@ void voiceCombo(UiModel& m) {
     if (canHear) {
         ImGui::SameLine();
         if (sampleButton("##samplepicked", *picked, m, side)) m.previewWanted = m.previewing == picked->id ? std::string("stop") : picked->id;
+    }
+}
+
+bool removableRow(const std::string& text, int i);
+bool section(const char* id, const char* title, const char* inside);
+
+// The ID in what was pasted: the ID itself, or the last part of a voice's address on fish.audio.
+std::string fishVoiceIdIn(std::string text) {
+    const auto strip = [](std::string& s) {
+        while (!s.empty() && std::strchr(" \t\r\n/", s.back())) s.pop_back();
+        while (!s.empty() && std::strchr(" \t\r\n", s.front())) s.erase(s.begin());
+    };
+    strip(text);
+    for (const char stop : {'?', '#'})
+        if (const size_t at = text.find(stop); at != std::string::npos) text.resize(at);
+    strip(text);
+    if (const size_t slash = text.rfind('/'); slash != std::string::npos) text.erase(0, slash + 1);
+    if (text.size() < 16 || text.size() > 64) return std::string();
+    for (const char ch : text)
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_') return std::string();
+    return text;
+}
+
+// Fish Audio: any voice on fish.audio can be used by its ID. Added here with a name of your own, it stays in the list.
+void fishVoiceAdder(UiModel& m) {
+    Settings& c = m.cfg;
+    if (!section("##fishadd", "Add a voice by its ID", "Use any voice on fish.audio, under a name you give it")) return;
+    static std::string pasted, name;
+    static bool refused = false;
+    note("Open the voice on fish.audio and copy its address, or the long code at the end of it. Use your own voices, or ones you have permission to use.");
+    fieldLabel("Voice ID or its address");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputTextWithHint("##fishaddid", T("Paste it here"), &pasted)) refused = false;
+    fieldLabel("Name it");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##fishaddname", T("What to call it in your list"), &name);
+    const std::string id = fishVoiceIdIn(pasted);
+    ImGui::BeginDisabled(pasted.find_first_not_of(" \t\r\n") == std::string::npos);
+    if (button("Add this voice", true)) {
+        if (id.empty()) {
+            refused = true;
+        } else {
+            std::string called = name;
+            while (!called.empty() && called.back() == ' ') called.pop_back();
+            if (called.empty()) called = id;
+            const auto same = std::find_if(c.fishVoices.begin(), c.fishVoices.end(), [&](const auto& v) { return v.first == id; });
+            if (same != c.fishVoices.end()) same->second = called;  // already added: this renames it
+            else c.fishVoices.push_back({id, called});
+            c.voiceId = id;  // and it is the voice in use
+            pasted.clear();
+            name.clear();
+        }
+    }
+    ImGui::EndDisabled();
+    if (refused) note("That isn't a voice ID. It is the long code at the end of the voice's address on fish.audio.", kDanger);
+    if (!c.fishVoices.empty()) {
+        fieldLabel("Added voices");
+        for (size_t i = 0; i < c.fishVoices.size(); ++i)
+            if (removableRow(c.fishVoices[i].second, int(i) + 5000)) {
+                if (c.voiceId == c.fishVoices[i].first) c.voiceId.clear();
+                c.fishVoices.erase(c.fishVoices.begin() + long(i));
+                break;
+            }
+        note("To rename one, add its ID again with the new name.");
     }
 }
 
@@ -589,6 +786,7 @@ void localModels(Settings& c);
 // and screen translation) uses the same one unless a different one is picked there, so what others
 // say can go to a cheaper service than your own voice (or the other way round).
 extern UiModel* gUi;  // the frame's model (set in uiDraw)
+bool moreRow(const char* id, const char* label, const char* inside);
 void translationService(Settings& c, bool forCaptions) {
     fieldLabel("Translation service");
     // On Listen, -1 is "the same as My voice and Text".
@@ -745,8 +943,10 @@ void translationService(Settings& c, bool forCaptions) {
     }
     // Speed, all in one place. None of these change the instructions the AI gets: the dialect and the
     // speech level stay as they are, except where the note says otherwise.
+    // Folded away like the other panels' extras: the service and how you talk are what most people set.
+    if (!moreRow("##moretranslate", "More translation settings", "Faster translations, time limit, AI model")) return;
     subheading("Faster translations");
-    if (!forCaptions) {
+    if (!forCaptions && c.runMode == kModeEleven) {  // both lean on Live transcription, which is ElevenLabs'
         toggleRow("Say each sentence as soon as it's finished", &c.speakSentences);
         note(!c.speakSentences ? "Off: several sentences said without a pause are translated and spoken together."
              : c.liveStt       ? "When you say several sentences in a row, the first is translated and spoken while you're still on the next. "
@@ -904,10 +1104,10 @@ void keyBinder(UiModel& m, int which, int& key) {
     }
 }
 
-void beginPanel(const char* id, ImVec2 size, const char* title) {
+void beginPanel(const char* id, ImVec2 size, const char* title, bool fitHeight = false) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em() * 1.05f, em() * 0.9f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));  // its shade sets it apart; no outline needed
-    ImGui::BeginChild(id, size, ImGuiChildFlags_Borders);
+    ImGui::BeginChild(id, fitHeight ? ImVec2(size.x, 0) : size, ImGuiChildFlags_Borders | (fitHeight ? ImGuiChildFlags_AutoResizeY : 0));
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
     const bool glow = jumpAnchor(title);
@@ -970,6 +1170,23 @@ bool moreRow(const char* id, const char* label, const char* inside) {
     return open;
 }
 
+// "Unload everything and close": the way out when a local model is stuck. Pressed twice, so it isn't hit by accident.
+void unloadAndCloseButton(UiActions& act, float width) {
+    static double armedUntil = 0;
+    const bool armed = ImGui::GetTime() < armedUntil;
+    jumpAnchor("Unload everything and close");
+    if (armed) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(kDanger.x, kDanger.y, kDanger.z, 0.3f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(kDanger.x, kDanger.y, kDanger.z, 0.45f));
+    }
+    const bool pressed = button(armed ? "Press again to close CIMA Box##unload" : "Unload everything and close##unload", false, width);
+    if (armed) ImGui::PopStyleColor(2);
+    if (pressed) {
+        if (armed) act.unloadAndClose = true;
+        else armedUntil = ImGui::GetTime() + 4.0;
+    }
+}
+
 // ---------------------------------------------------------------- the three stages
 
 void inputPanel(UiModel& m, UiActions& act) {
@@ -998,7 +1215,7 @@ void inputPanel(UiModel& m, UiActions& act) {
         note(c.pttTap ? "Tap once to start recording and again to stop. Handy for long stories, or a VR button."
                       : "Records while you hold it down.");
         // A controller button (SteamVR) as push to talk as well.
-        toggleRow("A VR controller button too", &c.vr.pttButton);
+        if (c.showAll || c.vr.pttButton) toggleRow("A VR controller button too", &c.vr.pttButton);
         if (c.vr.pttButton) {
             const VrState& v = m.vr;
             const char* state = !v.connected ? v.status.c_str() : v.button.empty() ? "Connecting to SteamVR" : v.button.c_str();
@@ -1032,31 +1249,86 @@ void inputPanel(UiModel& m, UiActions& act) {
                  : "Off: a pause ends a phrase even mid-sentence. Sentences cut by a phrase that runs too long are still kept whole.");
     }
     sliderI("Longest phrase", &c.maxSeconds, 3, 30, "%d s");
+    if (c.runMode == kModeEleven) {  // ElevenLabs only
     toggleRow("Live transcription", &c.liveStt);
     note(c.liveStt
              ? "Translate and Re-speak: your voice goes to ElevenLabs while you talk, so your words are ready the moment you stop, and \"You said\" fills in as you speak. If it has any problem, that phrase is uploaded the regular way. New in 3.0."
              : "Translate and Re-speak: send your voice to ElevenLabs while you talk, so the words are ready the moment you stop (a little less delay). New in 3.0.");
+    }
 }
 
 void voicePanel(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
+    const bool local = c.runMode == kModeLocal;
+    if (local) {
+        static const char* const kLocalEngines[] = {"Changer", "Re-speak", "Translate"};
+        if (kCloneLocally) {
+            segmented("##engine", kLocalEngines, 3, &c.engine);
+        } else {  // no voice changer on this PC for now
+            int e = c.engine == kRespeak ? 0 : 1;
+            if (segmented("##engine", kLocalEngines + 1, 2, &e) || c.engine == kVoiceChanger) c.engine = e == 0 ? kRespeak : kTranslate;
+        }
+        note(c.engine == kVoiceChanger ? "Your own words and timing, in the voice of one of your recordings. Made on this PC."
+             : c.engine == kRespeak    ? "Writes down what you say, then a voice on this PC reads it."
+                                       : "Writes down what you say, translates it, then a voice on this PC reads it.");
+        const bool noHear = !m.hearPack.installed(), noSpeak = (c.localEngine == 0 && m.speakPack.stage != kSpeakInstalled) || (c.localEngine == 4 && m.omniPack.stage != kChatterInstalled) ||
+                                                    (c.localEngine == 5 && std::none_of(m.qwen.models.begin(), m.qwen.models.end(), [&](const QwenModelState& s) { return s.id == m.qwenUse && s.stage == kQwenInstalled; }));
+        if (noHear || noSpeak) {
+            note(noHear && noSpeak ? "Not set up yet: hearing and speaking both need a download first."
+                 : noHear          ? "Not set up yet: hearing needs a download first."
+                                   : "Not set up yet: speaking needs a download first.", kDanger);
+            if (button("Set up Local Voice", true)) c.page = kPageLocal;
+        }
+        fieldLabel("Voice");
+        voiceCombo(m);
+        const bool mine = kCloneLocally && c.localMatch && !m.matchPack.voiceName.empty();
+        if (c.localEngine == 5) note(m.matchPack.voiceName.empty() ? "Qwen3-TTS's own voice. Record yours on the \"Local Voice\" page to sound like you."
+                                                                   : "Qwen3-TTS, cloning your recording.");
+        else if (c.localEngine == 4) note(m.matchPack.voiceName.empty() ? "OmniVoice's own voice. Record yours on the \"Local Voice\" page to sound like you."
+                                                                   : "OmniVoice, cloning your recording.");
+        else if (c.localEngine == 1) note("The voice comes from your voice program (set up on the \"Local Voice\" page).");
+        else if (!kCloneLocally) note("One of the ten built-in voices. For a voice cloned from a recording, pick OmniVoice on the \"Local Voice\" page.");
+        else if (c.engine == kVoiceChanger && !mine) note("The voice changer needs one of your recordings as the voice. Record or add one on the \"Local Voice\" page, then pick it here.", kDanger);
+        else note(mine ? "One of your recordings: the voice is remade to sound like it." : "One of the ten voices on this PC. Your recordings from the \"Local Voice\" page show up here too.");
+        if (c.engine == kVoiceChanger) return;  // no words involved
+        fieldLabel("I speak");
+        languageCombo("##spoken", c.spokenLang, true);
+        if (c.engine == kRespeak) return;  // it speaks the language it heard
+        fieldLabel("Translate to");
+        languageCombo("##target", c.targetLang, false, c.ttsModel);
+        if (Speak* sp = speakEngine(); sp && m.speakPack.stage == kSpeakInstalled && !sp->speaks(c.targetLang))
+            note(c.targetLang.rfind("zh", 0) == 0 ? "Chinese needs its own voice: add it on the \"Local Voice\" page."
+                                                  : "Local Voice can't speak this language yet. Pick another one, or switch to ElevenLabs.", kDanger);
+        dialectPicker(c);
+        translationService(c, false);
+        return;
+    }
     static const char* const kEngines[] = {"Changer", "Re-speak", "Translate"};
-    segmented("##engine", kEngines, 3, &c.engine);
+    if (c.runMode == kModeFish) {  // Fish Audio has no voice changer
+        int e = c.engine == kRespeak ? 0 : 1;
+        if (segmented("##engine", kEngines + 1, 2, &e) || c.engine == kVoiceChanger) c.engine = e == 0 ? kRespeak : kTranslate;
+    } else {
+        segmented("##engine", kEngines, 3, &c.engine);
+    }
     note(c.engine == kVoiceChanger ? "Keeps your own timing and emotion. The quickest mode."
          : c.engine == kRespeak    ? "Writes down what you say, then the voice reads it."
                                    : "Writes down what you say, translates it, then the voice reads it.");
+    if (c.engine == kVoiceChanger && c.runMode == kModeEleven)
+        note("Costs the most: the changer is charged for every second of sound, far more than the other two modes for the same talking.", kBusy);
 
     fieldLabel("Voice");
     voiceCombo(m);
     if (m.voices.empty()) {
-        if (c.apiKey.empty()) {
-            note("Add your ElevenLabs API key in Settings (bottom left) to see your voices.");
+        if ((c.runMode == kModeFish ? c.fishKey : c.apiKey).empty()) {
+            note(c.runMode == kModeFish ? "Add your Fish Audio API key in Settings (bottom left) to see your voices."
+                                        : "Add your ElevenLabs API key in Settings (bottom left) to see your voices.");
         } else {
             ImGui::BeginDisabled(m.loading);
             if (button(m.loading ? "Loading voices" : "Load voices and models", true)) act.loadCatalog = true;
             ImGui::EndDisabled();
         }
     }
+    if (c.runMode == kModeFish) fishVoiceAdder(m);
     if (c.engine != kVoiceChanger) {
         fieldLabel("I speak");
         languageCombo("##spoken", c.spokenLang, true);
@@ -1200,11 +1472,16 @@ void outputPanel(UiModel& m, UiActions& act) {
     gap(0.3f);
     toggleRow("Show in VRChat chatbox", &c.chatbox);
     if (c.chatbox) {
-        static const char* const kShow[] = {"What I said", "Spoken as", "Both"};
-        segmented("##chatboxshow", kShow, 3, &c.chatboxShow);
+        static const char* const kShow[] = {"What I said", "Spoken as", "Both", "My own"};
+        segmented("##chatboxshow", kShow, 4, &c.chatboxShow);
+        if (c.chatboxShow == kShowCustom) {
+            ImGui::InputTextMultiline("##chatboxformat", &c.chatboxFormat, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f));
+            note("Write it your way: {said} is your own words, {spoken} is what the voice said. Text too long for VRChat's 144 characters is sent in parts.");
+        }
         note(c.engine == kVoiceChanger ? "Changer mode doesn't write anything down, so this also transcribes each phrase "
                                          "(at the same time as the voice, so no added delay, but it is billed)."
                                        : "Needs OSC turned on in VRChat. At most one message every 1.6 seconds.");
+        note("Typing dots, a sound, text before and after, and more: Extra features > VRChat chatbox.");
     }
     if (!moreRow("##moreout", "More output settings", "Audio quality, pass my mic through, match my mic, rescan devices")) return;
     fieldLabel("Audio quality");
@@ -1252,21 +1529,47 @@ const char* healthWord(int h) {
 
 // The first service in trouble that this setup actually uses (ElevenLabs always, plus the
 // translation service when one is picked). Null when everything in use is fine.
+// Fish Audio has no status page to read: its state is what its last answer to this PC said.
+ServiceStatus fishService(const UiModel& m) {
+    ServiceStatus st;
+    st.name = "Fish Audio";
+    st.page = "https://fish.audio";
+    const int link = m.fishLink.link;
+    st.health = link == fish::kConnected ? kHealthOk : link == fish::kNoKey || link == fish::kConnecting ? kHealthUnknown
+                : link == fish::kBusy || link == fish::kNoCredit ? kHealthMinor : kHealthMajor;
+    st.word = m.fishLink.words;
+    st.detail = link == fish::kNoKey ? "Add a Fish Audio key in Settings > Accounts to use it."
+              : link == fish::kBadKey ? "Fish Audio didn't accept the key. Check it in Settings > Accounts."
+              : link == fish::kNoCredit ? "The Fish Audio account has no credit left for this."
+              : link == fish::kBusy ? "Fish Audio is limiting how many requests this account may make at once."
+              : link == fish::kUnreachable ? "Fish Audio couldn't be reached from this PC. Check the connection, VPN or firewall."
+              : link == fish::kDown ? "Fish Audio's servers answered with an error of their own."
+              : link == fish::kConnected ? "Fish Audio answered this PC's last request." : m.fishLink.words;
+    return st;
+}
+
 const ServiceStatus* troubleInUse(const UiModel& m) {
+    if (m.cfg.runMode == kModeFish) {  // (its own state, kept for the frame)
+        static ServiceStatus fishNow;
+        fishNow = fishService(m);
+        if (fishNow.health == kHealthMinor || fishNow.health == kHealthMajor) return &fishNow;
+    }
     const char* translator = m.cfg.translateService == kClaude   ? "Claude"
                            : m.cfg.translateService == kGemini   ? "Gemini"
                            : m.cfg.translateService == kOpenAI   ? "OpenAI"
                            : !m.cfg.deeplKey.empty()             ? "DeepL"
                                                                  : "";
     for (const ServiceStatus& st : m.services)
-        if ((st.name == "ElevenLabs" || st.name == translator) && (st.health == kHealthMinor || st.health == kHealthMajor))
+        if (((st.name == "ElevenLabs" && m.cfg.runMode == kModeEleven) || st.name == translator) && (st.health == kHealthMinor || st.health == kHealthMajor))
             return &st;
     return nullptr;
 }
 
 // One line per service: a dot, the name, what its status page says. Click to open the page.
 void serviceRows(UiModel& m, UiActions& act) {
-    for (const ServiceStatus& st : m.services) {
+    std::vector<ServiceStatus> all = m.services;
+    all.push_back(fishService(m));
+    for (const ServiceStatus& st : all) {
         ImGui::PushID(st.name.c_str());
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float rowH = ImGui::GetTextLineHeight(), w = ImGui::GetContentRegionAvail().x;
@@ -1276,7 +1579,7 @@ void serviceRows(UiModel& m, UiActions& act) {
         dl->AddCircleFilled(ImVec2(p.x + em() * 0.3f, p.y + rowH * 0.55f), em() * 0.24f, col(healthColor(st.health)), 16);
         const float nameX = p.x + em() * 0.9f;
         dl->AddText(ImVec2(nameX, p.y), col(hot ? kSignal : kText), st.name.c_str());
-        const std::string what = T(healthWord(st.health));
+        const std::string what = T(st.word.empty() ? healthWord(st.health) : st.word.c_str());
         const float whatX = nameX + em() * 5.4f;
         dl->PushClipRect(ImVec2(whatX, p.y), ImVec2(p.x + w, p.y + rowH + 2), true);
         dl->AddText(ImVec2(whatX, p.y), col(healthColor(st.health)), what.c_str());
@@ -1359,6 +1662,8 @@ const Findable kFindables[] = {
     {"Wait for the rest of a sentence", kPageVoice, "Microphone", "slow faster speed sentence pause split broken grammar story wait join", nullptr},
     {"Longest phrase", kPageVoice, "Microphone", "long phrase max seconds split story", nullptr},
     {"Live transcription", kPageVoice, "Microphone", "slow faster speed realtime real time streaming speech to text faster delay latency scribe", TOGGLE(liveStt)},
+    {"Local Voice", kPageLocal, "Hearing your words", "local offline private free without elevenlabs whisper hearing speaking voice uninstall remove download", nullptr},
+    {"Match my voice", kPageLocal, "Sounding like you", "local offline clone cloning my own voice sound like me recording sample openvoice uninstall remove", TOGGLE(localMatch)},
     {"Voice", kPageVoice, "Voice and language", "voice pick choose elevenlabs", nullptr},
     {"A voice for each language", kPageVoice, "Voice and language", "remember voice per language", TOGGLE(voicePerLanguage)},
     {"Model", kPageVoice, "Voice and language", "eleven model v3 v4 flash", nullptr},
@@ -1402,6 +1707,9 @@ const Findable kFindables[] = {
     {"Text size", kPageVR, "Look", "vr font size bigger", nullptr},
     {"Glow", kPageVR, "Look", "vr glow", TOGGLE(vr.style.glow)},
     // Features
+    {"Add a voice by its ID", kPageVoice, "Voice and language", "fish audio voice id add name custom link address library", nullptr},
+    {"VRChat chatbox", kPageFeatures, "Talking", "chatbox osc typing dots sound prefix suffix emoji port clear parts test message", nullptr},
+    {"Unload everything and close", kPageSettings, "About", "failsafe panic free memory vram unload models close quit stuck frozen", nullptr},
     {"Cancel before it's spoken", kPageFeatures, "Talking", "preview stop cancel wait", nullptr},
     {"Answer in their language", kPageFeatures, "Talking", "auto target reply their language", TOGGLE(fx.answerTheirs)},
     {"Languages", kPageFeatures, "Talking", "languages i speak around me detect", nullptr},
@@ -1497,6 +1805,9 @@ const Findable kFindables[] = {
     {"Warn me about spending", kPageSettings, "Accounts", "spending limit warn money cost credits budget", TOGGLE(spendWarn)},
     {"ElevenLabs credits per session", kPageSettings, "Accounts", "spending limit elevenlabs credits session cost", nullptr},
     {"AI translation per session (US$)", kPageSettings, "Accounts", "spending limit ai tokens dollars cost session", nullptr},
+    {"Fish Audio per session (US$)", kPageSettings, "Accounts", "spending limit fish audio dollars cost session", nullptr},
+    {"DeepL letters per session", kPageSettings, "Accounts", "spending limit deepl letters characters cost session", nullptr},
+    {"Microsoft letters per session", kPageSettings, "Accounts", "spending limit microsoft azure letters characters cost session", nullptr},
     {"Stop talking and listening at the limit", kPageSettings, "Accounts", "spending limit stop cut off", TOGGLE(spendStop)},
     {"Next \"Talking to\"", kPageSettings, "Hotkeys", "hotkey talking to listener gender switch key", nullptr},
     {"You", kPageSettings, "Hotkeys", "your gender speaker me", nullptr},
@@ -1527,6 +1838,28 @@ const Findable kFindables[] = {
     {"Share a setup", kPageFeatures, "Handy", "profiles share export import setup code", nullptr},
 };
 #undef TOGGLE
+
+// Settings for things only ElevenLabs does. Local Voice doesn't draw them, so its search doesn't offer them.
+bool elevenOnly(const char* label) {
+    static const char* const k[] = {"Live transcription", "Carry my emotion",
+                                    "Sound labels ([laughs], [music])", "Say each sentence as soon as it's finished",
+                                    "Start translating before I finish talking", "A voice for each language", "Speaker boost",
+                                    "Remove background noise", "Set clone strength", "Model", "Voice ID", "Model ID"};
+    // (Local Voice carries emotion too once the voice is a cloned one: see voiceStudio.)
+    if (gUi && clonesVoice(gUi->cfg.localEngine) && std::strcmp(label, "Carry my emotion") == 0) return false;
+    for (const char* one : k)
+        if (std::strcmp(one, label) == 0) return true;
+    return false;
+}
+
+// A whole section of a page. Simple view folds it behind one row; with everything shown it's just the section.
+bool section(const char* id, const char* title, const char* inside) {
+    if (gUi && gUi->cfg.showAll) {
+        subheading(title);
+        return true;
+    }
+    return moreRow(id, title, inside);
+}
 
 // Go to a setting by its label, as if picked in "Find a setting".
 void findJumpTo(UiModel& m, const char* label) {
@@ -1609,6 +1942,9 @@ void findWindow(UiModel& m) {
     std::vector<Hit> hits;
     const std::string q = lowerFind(query);
     for (const Findable& f : kFindables) {
+        if (gUi && gUi->cfg.runMode == kModeLocal && elevenOnly(f.label)) continue;
+        if (hiddenWithFish(f.label)) continue;
+        if (gUi && gUi->cfg.runMode != kModeLocal && f.page == kPageLocal) continue;  // and the other way round
         int score = 0;
         if (q.empty()) score = 1;
         else {
@@ -1760,6 +2096,615 @@ void voicePackRows(UiModel& m, UiActions& act) {
     }
 }
 
+// The "Local Voice" page: everything that can do its job on the PC itself, in one place, each with
+// its own way out. Optional from top to bottom: with nothing installed the app works as before.
+// `part`: 0 hearing, 1 speaking, 2 sounding like you (one panel each).
+// A small text action at `at`: true when clicked. `strong`: the one that matters, in the accent colour and underlined.
+static bool textLink(const char* id, const char* text, ImVec2 at, bool strong) {
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    ImGui::SetCursorScreenPos(at);
+    const bool hit = ImGui::InvisibleButton(id, size);
+    const bool hot = ImGui::IsItemHovered();
+    const ImU32 c = col(strong ? (hot ? kSignalHover : kText) : hot ? kText : ImVec4(kMuted.x, kMuted.y, kMuted.z, 0.8f));  // (readable whatever accent colour is picked)
+    ImGui::GetWindowDrawList()->AddText(at, c, text);
+    if (strong) ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x, at.y + size.y), ImVec2(at.x + size.x, at.y + size.y), c, 1.f);
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return hit;
+}
+// What a row says at its right when there's nothing to press: a dot and a word ("Active").
+static void stateWord(const char* text, ImVec2 rightTop) {
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    d->AddCircleFilled(ImVec2(rightTop.x - size.x - em() * 0.55f, rightTop.y + size.y * 0.52f), em() * 0.2f, col(kSignal), 16);
+    d->AddText(ImVec2(rightTop.x - size.x, rightTop.y), col(kSignal), text);
+}
+
+// ---- The voice studio (Local Voice, OmniVoice): a guided place to record the voice that gets cloned, in up to
+// three moods. OmniVoice copies what it hears in a recording, tone included, so each take is a different way of
+// talking; "Carry my emotion" then picks the take that matches how a line was said.
+static bool gVoiceStudio = false;  // asked to open
+
+void voiceStudio(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    struct Take { const char* mood; const char* name; const char* when; const char* how; const char* line; };
+    static const Take kTakes[3] = {
+        {"", "Everyday", "How you normally talk",
+         "Talk the way you do with friends, at your usual distance from the mic. Don't read it like a script.",
+         "Hey, it's me. I'm just talking the way I normally do, nothing special. This is how I sound most of the time when I'm hanging out with friends."},
+        {"lively", "Excited", "For when you're hyped",
+         "Louder, quicker and higher than usual, like something great just happened. Smile while you say it.",
+         "No way, that's amazing! I can't believe that just happened! Come on, you have to see this, it's the best thing ever!"},
+        {"soft", "Quiet", "For when you talk softly",
+         "Soft and slow, almost a whisper but still with your voice in it. Stay close to the mic.",
+         "Okay, let's keep it down for a bit. I'm speaking softly now, calm and relaxed, like it's late and everyone else is asleep."},
+    };
+    static int sel = 0, recFor = -1;
+    static bool forTest = std::getenv("CIMA_TEST_STUDIO") != nullptr;  // (for tests: a picture of it)
+    if (forTest) {
+        gVoiceStudio = true;
+        forTest = false;
+    }
+    if (gVoiceStudio) {
+        ImGui::OpenPopup("##voicestudio");
+        gVoiceStudio = false;
+        sel = 0;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x - em() * 3.f, em() * 48.f), std::min(vp->WorkSize.y - em() * 3.f, em() * 36.f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em() * 1.6f, em() * 1.4f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, em() * 0.9f);
+    const bool open = ImGui::BeginPopupModal("##voicestudio", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleVar(2);
+    if (!open) return;
+
+    const MatchState& vm = m.matchPack;
+    const bool hasVoice = !vm.voiceName.empty(), recording = m.voiceRecLeft > 0;
+    if (!recording && !act.recordVoiceSample) recFor = -1;
+    auto done = [&](int i) {
+        return i == 0 ? hasVoice : std::find(m.omniPack.moods.begin(), m.omniPack.moods.end(), kTakes[i].mood) != m.omniPack.moods.end();
+    };
+    auto para = [](const char* text, const ImVec4& color) {  // (whole, where note() would cut it short in Simple view)
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextUnformatted(T(text));
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    };
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec4 dark(0.08f, 0.09f, 0.12f, 1.f);
+
+    // ---- the top: what this is, whose voice, and the way out
+    const float doneW = ImGui::CalcTextSize(T("Done")).x + ImGui::GetStyle().FramePadding.x * 2.f + em() * 1.5f;
+    dl->AddText(gSemibold ? gSemibold : ImGui::GetFont(), em() * 1.4f, ImGui::GetCursorScreenPos(), col(kText), T("Voice studio"));
+    ImGui::Dummy(ImVec2(em() * 10.f, em() * 1.7f));
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - doneW);
+    if (button("Done", false, doneW)) {
+        if (recording) act.stopVoiceRecording = true;
+        ImGui::CloseCurrentPopup();
+    }
+    para(hasVoice ? (std::string(T("Voice")) + ": " + vm.voiceName).c_str() : c.localEngine == 5 ? "No recording yet, so the voice that comes with Qwen3-TTS is speaking." : "No recording yet, so the voice that comes with OmniVoice is speaking.", hasVoice ? kText : kMuted);
+    para(c.localEngine == 5 ? "Qwen3-TTS copies what it hears in a recording: your voice, and the mood you were in. Record each one the way you'd really say it. About ten seconds is plenty."
+                            : "OmniVoice copies what it hears in a recording: your voice, and the mood you were in. Record each one the way you'd really say it. About ten seconds is plenty.", kMuted);
+    gap(0.6f);
+
+    // ---- on the left: the three takes
+    const float leftW = em() * 13.f, bodyH = ImGui::GetContentRegionAvail().y - em() * 5.2f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##takes", ImVec2(leftW, bodyH));
+    for (int i = 0; i < 3; ++i) {
+        const Take& t = kTakes[i];
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size(leftW, em() * 4.1f);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##take", size) && !recording) sel = i;
+        const bool hot = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const ImVec2 to(at.x + size.x, at.y + size.y);
+        dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(at, to, col(sel == i ? ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.16f) : hot ? ImVec4(1, 1, 1, 0.06f) : ImVec4(1, 1, 1, 0.03f)), em() * 0.6f);
+        if (sel == i) dl->AddRect(at, to, col(kSignal), em() * 0.6f, 0, 1.5f);
+        const bool have = done(i);
+        const ImVec2 dot(at.x + em() * 1.2f, at.y + em() * 1.35f);
+        if (have) dl->AddCircleFilled(dot, em() * 0.34f, col(kSignal), 24);
+        else dl->AddCircle(dot, em() * 0.34f, col(kMuted), 24, 1.5f);
+        dl->AddText(gSemibold ? gSemibold : ImGui::GetFont(), em(), ImVec2(at.x + em() * 2.2f, at.y + em() * 0.75f), col(kText), T(t.name));
+        dl->AddText(ImVec2(at.x + em() * 2.2f, at.y + em() * 2.15f), col(have ? kSignal : kMuted), T(have ? "Recorded" : i > 0 && !hasVoice ? "After Everyday" : "Not recorded yet"));
+        ImGui::Dummy(ImVec2(0, em() * 0.25f));
+    }
+    ImGui::EndChild();
+    ImGui::SameLine(0, em() * 1.4f);
+
+    // ---- on the right: the take that's picked
+    ImGui::BeginChild("##stage", ImVec2(0, bodyH));
+    {
+        const Take& t = kTakes[sel];
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImFont* bold = gSemibold ? gSemibold : ImGui::GetFont();
+        const float titleW = bold->CalcTextSizeA(em() * 1.15f, FLT_MAX, 0.f, T(t.name)).x;
+        ImGui::GetWindowDrawList()->AddText(bold, em() * 1.15f, ImGui::GetCursorScreenPos(), col(kText), T(t.name));
+        ImGui::Dummy(ImVec2(titleW, em() * 1.4f));
+        ImGui::SameLine(0, em() * 0.8f);
+        ImGui::TextColored(kMuted, "%s", T(t.when));
+        para(t.how, kText);
+        gap(0.3f);
+        ImGui::TextColored(kMuted, "%s", T("Read this out loud, or say your own words in any language"));
+        {   // the lines to read, on a card of their own
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(1, 1, 1, 0.05f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em() * 0.6f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em() * 1.1f, em() * 0.9f));
+            ImGui::BeginChild("##script", ImVec2(w, em() * 5.2f), ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::SetWindowFontScale(1.12f);
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextUnformatted(T(t.line));
+            ImGui::PopTextWrapPos();
+            ImGui::SetWindowFontScale(1.f);
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor();
+        }
+        gap(0.5f);
+
+        // The record button: a round one in the middle, with a ring that fills as ten seconds go by.
+        const bool mine = recording && recFor == sel;
+        const char* blocked = !c.enabled ? "Turn on \"Your mic\" (top right of the window) to record."
+                            : sel > 0 && !hasVoice ? "Record your Everyday voice first."
+                            : recording && !mine ? "Another take is being recorded." : nullptr;
+        const float d = em() * 4.f;
+        ImGui::SetCursorPosX((w - d) * 0.5f);
+        const ImVec2 at = ImGui::GetCursorScreenPos(), mid(at.x + d * 0.5f, at.y + d * 0.5f);
+        ImGui::BeginDisabled(blocked != nullptr);
+        const bool pressed = ImGui::InvisibleButton("##record", ImVec2(d, d));
+        const bool hot = ImGui::IsItemHovered();
+        ImGui::EndDisabled();
+        dl = ImGui::GetWindowDrawList();
+        dl->AddCircleFilled(mid, d * 0.5f, col(blocked ? ImVec4(1, 1, 1, 0.10f) : mine ? kDanger : hot ? kSignalHover : kSignal), 48);
+        if (mine) {
+            dl->AddRectFilled(ImVec2(mid.x - d * 0.15f, mid.y - d * 0.15f), ImVec2(mid.x + d * 0.15f, mid.y + d * 0.15f), col(dark), em() * 0.15f);
+            const float part = std::min(1.f, m.voiceRecLeft / 10.f);
+            dl->PathArcTo(mid, d * 0.5f + em() * 0.4f, -1.5708f, -1.5708f + 6.2832f * part, 64);
+            dl->PathStroke(col(kSignal), 0, em() * 0.2f);
+        } else {
+            dl->AddCircleFilled(mid, d * 0.17f, col(dark), 32);
+        }
+        if (pressed) {
+            if (!recording) {
+                act.recordVoiceSample = true;
+                act.recordMood = t.mood;
+                recFor = sel;
+            } else if (m.voiceRecLeft >= 3.f) {
+                act.stopVoiceRecording = true;
+            }
+        }
+        gap(0.5f);
+        if (mine) {  // how loud the mic hears you, and how long it has been
+            const float level = std::max(0.f, std::min(1.f, (m.meterDb + 60.f) / 60.f)), barW = w * 0.6f;
+            const ImVec2 b(ImGui::GetCursorScreenPos().x + (w - barW) * 0.5f, ImGui::GetCursorScreenPos().y);
+            dl->AddRectFilled(b, ImVec2(b.x + barW, b.y + em() * 0.35f), col(ImVec4(1, 1, 1, 0.08f)), em() * 0.2f);
+            dl->AddRectFilled(b, ImVec2(b.x + barW * level, b.y + em() * 0.35f), col(kSignal), em() * 0.2f);
+            ImGui::Dummy(ImVec2(0, em() * 0.6f));
+        }
+        char status[160];
+        if (mine) std::snprintf(status, sizeof(status), T(m.voiceRecLeft < 3.f ? "%.0f seconds. Keep going." : m.voiceRecLeft < 9.f ? "%.0f seconds. Press again when you've read it." : "%.0f seconds. That's plenty: press to stop."), std::floor(m.voiceRecLeft));
+        else std::snprintf(status, sizeof(status), "%s", T(blocked ? blocked : done(sel) ? (sel == 0 ? "Recorded. Recording it again starts a new voice, without the other two takes." : "Recorded. Press to record it again.") : "Press to record."));
+        const float sw = std::min(w, ImGui::CalcTextSize(status, nullptr, false, w).x);
+        ImGui::SetCursorPosX((w - sw) * 0.5f);
+        ImGui::PushStyleColor(ImGuiCol_Text, mine ? kSignal : blocked ? kBusy : kMuted);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + sw + 1.f);
+        ImGui::TextUnformatted(status);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        if (!vm.error.empty()) para(vm.error.c_str(), kDanger);
+
+        if (done(sel) && !recording) {
+            gap(0.5f);
+            const std::string file = sel == 0 ? vm.voiceName : vm.voiceName + "~" + t.mood;
+            const float bw = em() * 9.f;
+            ImGui::SetCursorPosX((w - (sel == 0 ? bw : bw * 2.f + ImGui::GetStyle().ItemSpacing.x)) * 0.5f);
+            if (button(m.previewing == "rec:" + file ? "Stop" : "Play it back", false, bw)) act.playVoiceSample = file;
+            if (sel > 0) {
+                ImGui::SameLine();
+                if (button("Delete this take", false, bw)) act.forgetVoiceSample = file;
+            }
+            if (sel == 0 && !m.omniPack.voiceText.empty()) {
+                gap(0.4f);
+                ImGui::TextColored(kMuted, "%s", T("What it heard you say"));
+                para(("\"" + m.omniPack.voiceText + "\"").c_str(), kText);
+                para("If those aren't your words, record it again a little more clearly: the clone goes by them.", kMuted);
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    // ---- the bottom: what the takes are for
+    gap(0.4f);
+    toggleRow("Carry my emotion", &c.emotion);
+    para("When this is on, a line you say loud and bright is spoken from your Excited take, a quiet one from your Quiet take, and your laughs and sighs are carried over. Without the extra takes, every line sounds like your Everyday one.", kMuted);
+    ImGui::EndPopup();
+}
+
+void runOnThisPc(UiModel& m, UiActions& act, int part) {
+    Settings& c = m.cfg;
+    const HearState& h = m.hearPack;
+    const SpeakState& sp = m.speakPack;
+    const float full = ImGui::GetContentRegionAvail().x, gapX = ImGui::GetStyle().ItemSpacing.x;
+    const float half = (full - gapX) * 0.5f;
+    if (part == 0) {
+    ImGui::PushID("hearpack");
+    if (!h.error.empty()) note(T(h.error.c_str()), kDanger);
+    // Every way to hear, one row each: what it is in a few words, the one button that matters now, and the rest
+    // of what there is to know on hover.
+    struct HearWay { int pack; const char* name; const char* brief; const char* more; double bytes; };
+    static const HearWay kHearWays[] = {
+        {kHearFast, "Fast", "5 languages, instant",
+         "English, Korean, Japanese, Chinese and Cantonese. Runs on the processor and answers in about a third of a second.", 175e6},
+        {kHearMany, "Accurate", "99 languages, a few seconds",
+         "About 99 languages at the best accuracy. Runs on the processor, which takes a few seconds per phrase.", 560e6},
+        {kHearCard, "Accurate Plus", "99 languages, instant, on the graphics card",
+         "The same 99 languages in about a fifth of a second. Uses about 0.6 GB of the graphics card's memory. Works on NVIDIA, AMD and Intel cards.", 620e6},
+        {kHearApart, "Speaker labels", "For Listen: a line per speaker",
+         "When two people talk in one caption, each gets a line of their own. Needs one of the hearing models above.", 35e6},
+    };
+    const bool cardUsed = c.hearModel == kHearMany && c.hearOnCard && h.stage[kHearCard] == kHearInstalled;
+    for (const HearWay& w : kHearWays) {
+        ImGui::PushID(w.pack);
+        const int stage = h.stage[w.pack];
+        const bool picks = w.pack != kHearApart;  // the three models are a choice of one; speaker labels are an extra
+        const bool active = stage == kHearInstalled &&
+                            (w.pack == kHearFast ? c.hearModel == kHearFast : w.pack == kHearMany ? c.hearModel == kHearMany && !cardUsed : w.pack == kHearCard && cardUsed);
+        const int install = w.pack == kHearFast ? 1 : w.pack == kHearMany ? 4 : w.pack == kHearCard ? 8 : 6;
+        const int uninstall = w.pack == kHearFast ? 3 : w.pack == kHearMany ? 5 : w.pack == kHearCard ? 9 : 7;
+        const bool asking = m.hearPackAsk == w.pack;
+        // At the right: the one thing to press now (or what it is), and under it the way out.
+        const char* press = stage == kHearDownloading ? "Stop" : stage != kHearInstalled ? "Install" : asking ? "Yes, uninstall" : picks && !active ? "Activate" : nullptr;
+        const char* right = T(press ? press : picks ? "Active" : "Installed");
+        const char* out = stage == kHearInstalled ? T(asking ? "Keep it" : "Uninstall") : "";
+        const float rightW = std::max(ImGui::CalcTextSize(right).x + (press ? 0.f : em() * 0.9f), ImGui::CalcTextSize(out).x);
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        ImGui::BeginGroup();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - rightW - gapX);
+        ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase);
+        ImGui::TextUnformatted(T(w.name));
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.9f);
+        ImGui::TextColored(kMuted, "%s", T(w.brief));
+        ImGui::PopFont();
+        ImGui::PopTextWrapPos();
+        ImGui::EndGroup();
+        const float lineH = ImGui::GetTextLineHeight(), rowH = std::max(ImGui::GetItemRectSize().y, lineH * 2.f + em() * 0.2f);
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(em() * 24.f);
+            ImGui::TextUnformatted(T(w.more));
+            ImGui::TextColored(kMuted, T("A download of %.0f MB."), w.bytes / 1e6);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        if (!press) {
+            stateWord(right, ImVec2(top.x + full, top.y));
+        } else if (textLink("##press", right, ImVec2(top.x + full - ImGui::CalcTextSize(right).x, top.y), true)) {
+            if (stage == kHearDownloading) act.hearPack = 2;
+            else if (stage != kHearInstalled) act.hearPack = install;
+            else if (asking) { act.hearPack = uninstall; m.hearPackAsk = -1; }
+            else { c.hearModel = w.pack == kHearFast ? kHearFast : kHearMany; c.hearOnCard = w.pack == kHearCard; }
+        }
+        if (*out && textLink("##out", out, ImVec2(top.x + full - ImGui::CalcTextSize(out).x, top.y + lineH + em() * 0.2f), false)) m.hearPackAsk = asking ? -1 : w.pack;
+        ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + rowH));
+        if (stage == kHearDownloading) {
+            char label[64];
+            std::snprintf(label, sizeof(label), "%.0f / %.0f MB", double(h.gotBytes) / 1e6, w.bytes / 1e6);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.55f));
+            ImGui::ProgressBar(std::min(1.f, float(double(h.gotBytes) / w.bytes)), ImVec2(full, em() * 1.1f), label);
+            ImGui::PopStyleColor();
+        }
+        ImGui::Dummy(ImVec2(full, em() * 0.7f));
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    }
+    if (part == 3) {
+    ImGui::PushID("hearpack");
+    if (section("##keepheard", "When it mishears", "Save what it hears, to see what went wrong")) {
+        toggleRow("Save what it hears", &m.keepHeard);
+        note("Saves each phrase it hears, yours and other people's, on this PC: a sound file and what was written down for it. "
+             "Useful for seeing what went wrong, or for sending with a problem report. Nothing is sent anywhere by itself. "
+             "It stops at 300 phrases and switches off when CIMA Box closes. Other people's voices are in these files, so delete them afterwards.", m.keepHeard ? kBusy : kMuted);
+        char label[64];
+        std::snprintf(label, sizeof(label), T("%d saved"), m.keptHeard);
+        note(label, kText);
+        if (button("Open the folder", false, half)) act.openKeptHeard = true;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m.keptHeard == 0);
+        if (button("Delete them", false, half)) act.forgetKeptHeard = true;
+        ImGui::EndDisabled();
+    }
+    ImGui::PopID();
+
+    fieldLabel("Translating");
+    note("Already possible: on My voice or Listen, set the translation service to Local and download a model there. With an API key instead, "
+         "translating costs a fraction of a cent per line and uses no graphics memory.");
+    }
+    if (part == 1) {
+    if (c.localEngine == 4) {
+        const ChatterState& ch = m.omniPack;
+        if (!ch.error.empty()) note(T(ch.error.c_str()), kDanger);
+        if (ch.stage == kChatterDownloading) {
+            const double total = 2900e6;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%.0f / %.0f MB", double(ch.gotBytes) / 1e6, total / 1e6);
+            const float bw = ImGui::CalcTextSize(T("Stop")).x + ImGui::GetStyle().FramePadding.x * 2.f + em();
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.55f));
+            ImGui::ProgressBar(std::min(1.f, float(double(ch.gotBytes) / total)), ImVec2(full - bw - gapX, 0), label);
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (button("Stop", false, bw)) act.chatterPack = 22;
+        } else if (ch.stage == kChatterInstalled) {
+            if (ch.loading) note("Getting ready.", kBusy);
+            else if (ch.loaded && !ch.onCard) note("It couldn't use a graphics card on this PC, so every line will take a quarter of a minute or more. Live use needs a graphics card.", kDanger);
+            else if (ch.loaded) note("Ready. It runs on the graphics card.", kText);
+            fieldLabel("Voice");
+            voiceCombo(m);
+            note("Your recordings are on the right. Reading a recording needs a hearing model installed.");
+            if (button(m.previewing == "local" ? "Stop" : "Preview", true, full)) m.previewWanted = m.previewing == "local" ? "stop" : "local";
+            {   // How hard it may work: a profile picked for the graphics card, or every setting by hand.
+                static const char* const kProfiles[] = {"Gaming", "Balanced", "Quality", "Custom"};
+                static const char* const kProfileNote[] = {
+                    "Leaves the most to your game: the quickest answer and the least graphics memory.",
+                    "A second or two a line on a recent graphics card.",
+                    "Closest to your voice: ten seconds of your recording and more passes. About twice as slow as Balanced.",
+                    "Your own settings, below.",
+                };
+                int profile = std::max(0, std::min(3, c.omniProfile));
+                fieldLabel("Performance");
+                if (segmented("##omniprofile", kProfiles, 4, &profile, full)) c.omniProfile = profile;
+                note(kProfileNote[profile]);
+                if (m.pc.known && profile != m.omniRecommended && profile != 3) {
+                    char b[200];
+                    std::snprintf(b, sizeof(b), TF("%s suits this PC's graphics card best (%s)."), T(kProfiles[m.omniRecommended]), m.pc.gpu.empty() ? T("none found") : m.pc.gpu.c_str());
+                    note(b, kBusy);
+                }
+                if (profile == 3) {
+                    sliderI("Passes per line", &c.omniPasses, 4, 32, "%d");
+                    note("Each pass takes about a tenth of a second on a graphics card. More passes sound cleaner.");
+                    toggleRow("Use ten seconds of my recording", &c.omniLong);
+                    note("Closer to your voice than five seconds, and every pass takes about half as long again.");
+                }
+            }
+            toggleRow("Carry my emotion", &c.emotion);
+            note("Your tone picks the matching recording, and laughs and sighs carry over. A line you say loud and bright is spoken from your Excited recording, a quiet one from your Quiet recording. It learns how you usually sound from your first few lines.");
+            note("Made by the k2-fsa team, with Boson AI's Higgs Audio. Clone your own voice, or one you have permission to use. How fast it talks follows the Speed setting on My voice.");
+            if (m.chatterPackAsk) {
+                note("Remove it from this PC? Its files are deleted. Your recordings stay.", kSignal);
+                if (button("Remove", true, half)) {
+                    act.chatterPack = 23;
+                    m.chatterPackAsk = false;
+                }
+                ImGui::SameLine();
+                if (button("Keep", false, half)) m.chatterPackAsk = false;
+            } else {
+                char label[96];
+                std::snprintf(label, sizeof(label), T("Uninstall (%.0f MB)"), double(ch.diskBytes) / 1e6);
+                if (button(label, false, full)) m.chatterPackAsk = true;
+            }
+        } else {
+            note("Needs a graphics card from the last few years (NVIDIA, AMD or Intel) with about 3 GB of its memory free, and the hearing download above.");
+            if (button("Install (2.9 GB)", true, full)) act.chatterPack = 21;
+        }
+    }
+    if (c.localEngine == 1) {
+        note("CIMA Box speaks through a voice-cloning program running on your PC. Install one, start its server, and put its address here. "
+             "The program has to answer OpenAI-style speech requests (most have a server that does).");
+        fieldLabel("Address");
+        ImGui::SetNextItemWidth(full);
+        ImGui::InputText("##ttsurl", &c.localTtsUrl);
+        fieldLabel("Voice");
+        ImGui::SetNextItemWidth(full);
+        ImGui::InputText("##ttsvoice", &c.localTtsVoice);
+        note("The name of the voice or recording, as it's called in that program.");
+        fieldLabel("Model (if the program asks for one)");
+        ImGui::SetNextItemWidth(full);
+        ImGui::InputText("##ttsmodel", &c.localTtsModel);
+        if (button(m.previewing == "local" ? "Stop" : "Preview", true, full)) m.previewWanted = m.previewing == "local" ? "stop" : "local";
+        note("If nothing plays, the reason is in the log (Settings > About).");
+    }
+    if (c.localEngine == 0) {
+    ImGui::PushID("speakpack");
+    if (sp.stage == kSpeakDownloading) {
+        const double total = 135e6;
+        char label[64];
+        std::snprintf(label, sizeof(label), "%.0f / %.0f MB", double(sp.gotBytes) / 1e6, total / 1e6);
+        const float bw = ImGui::CalcTextSize(T("Stop")).x + ImGui::GetStyle().FramePadding.x * 2.f + em();
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.55f));
+        ImGui::ProgressBar(std::min(1.f, float(double(sp.gotBytes) / total)), ImVec2(full - bw - gapX, 0), label);
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (button("Stop", false, bw)) act.speakPack = 2;
+    } else if (sp.stage == kSpeakInstalled) {
+        if (!sp.error.empty()) note(T(sp.error.c_str()), kDanger);
+        else note("Installed: a voice on this PC speaks your translation, in about a second and with no graphics memory, in 31 languages.", kText);
+        if (sp.chineseStage == kSpeakDownloading) {
+            const double total = 160e6;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%.0f / %.0f MB", double(sp.chineseGotBytes) / 1e6, total / 1e6);
+            const float bw = ImGui::CalcTextSize(T("Stop")).x + ImGui::GetStyle().FramePadding.x * 2.f + em();
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.55f));
+            ImGui::ProgressBar(std::min(1.f, float(double(sp.chineseGotBytes) / total)), ImVec2(full - bw - gapX, 0), label);
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (button("Stop", false, bw)) act.speakPack = 2;
+        } else if (sp.chineseStage == kSpeakInstalled) {
+            note("Chinese is added: it has one voice of its own, so the voice picker below doesn't change it.");
+        } else {
+            note("Chinese isn't one of the 31. It's a separate voice you can add:");
+            if (button("Add the Chinese voice (160 MB)", false, full)) act.speakPack = 4;
+        }
+        if (sp.error.empty()) {
+            fieldLabel("Voice");
+            voiceCombo(m);
+            note("Ten voices of its own. The arrow plays a line in your headphones.");
+        }
+        if (m.speakPackAsk) {
+            note("Remove speaking from this PC? Its files are deleted, and Local Voice can't speak until it's downloaded again.", kSignal);
+            if (button("Remove", true, half)) {
+                act.speakPack = 3;
+                m.speakPackAsk = false;
+            }
+            ImGui::SameLine();
+            if (button("Keep", false, half)) m.speakPackAsk = false;
+        } else {
+            char label[96];
+            std::snprintf(label, sizeof(label), T("Uninstall (%.0f MB)"), double(sp.diskBytes) / 1e6);
+            if (button(label, false, full)) m.speakPackAsk = true;
+        }
+    } else {
+        note("A voice on this PC reads your translation out loud: about a second per sentence, no graphics memory, 31 languages, ten voices.");
+        if (!sp.error.empty()) note(T(sp.error.c_str()), kDanger);
+        if (button("Install (135 MB)", true, full)) act.speakPack = 1;
+    }
+    ImGui::PopID();
+
+    }
+    }
+    if (part == 2) {
+    const MatchState& vm = m.matchPack;
+    if (clonesVoice(c.localEngine) && vm.stage == kMatchInstalled) {
+        if (vm.voiceName.empty()) {
+            note(c.localEngine == 5 ? "Qwen3-TTS is speaking with the voice it comes with. Record yours to sound like you."
+                                    : "OmniVoice is speaking with the voice it comes with. Record yours to sound like you.", kText);
+        } else {
+            std::string has = T("Everyday");
+            for (const std::string& mood : m.omniPack.moods) has += std::string(", ") + T(mood == "lively" ? "Excited" : "Quiet");
+            note(vm.voiceName + ": " + has, kText);
+        }
+        if (button("Open the voice studio", true, full)) gVoiceStudio = true;
+        note("It shows what to read and how, for your everyday, excited and quiet voice.");
+        gap(0.4f);
+    }
+    ImGui::PushID("matchpack");
+    if (vm.stage == kMatchDownloading) {
+        const double total = 130e6;
+        char label[64];
+        std::snprintf(label, sizeof(label), "%.0f / %.0f MB", double(vm.gotBytes) / 1e6, total / 1e6);
+        const float bw = ImGui::CalcTextSize(T("Stop")).x + ImGui::GetStyle().FramePadding.x * 2.f + em();
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.55f));
+        ImGui::ProgressBar(std::min(1.f, float(double(vm.gotBytes) / total)), ImVec2(full - bw - gapX, 0), label);
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (button("Stop", false, bw)) act.matchPack = 2;
+    } else if (vm.stage == kMatchInstalled) {
+        if (!vm.error.empty()) note(T(vm.error.c_str()), kDanger);
+        if (m.voiceRecLeft > 0) {
+            char line[96];
+            std::snprintf(line, sizeof(line), T("Recording: %.0f seconds. Read anything out loud, in your normal voice."), std::floor(m.voiceRecLeft));
+            note(line, kSignal);
+            ImGui::ProgressBar(m.voiceRecLeft / 30.f, ImVec2(full, em() * 0.5f), "");
+            ImGui::BeginDisabled(m.voiceRecLeft < 3.f);  // under three seconds says too little about a voice
+            if (button("Save the recording", true, full)) act.stopVoiceRecording = true;
+            ImGui::EndDisabled();
+        } else if (vm.reading) {
+            note("Learning your voice...", kBusy);
+        } else {
+            note(clonesVoice(c.localEngine) ? "Or add one quickly here. Use your own voice, or one you have permission to use."
+                                    : "Record 10 to 30 seconds of a voice. Use your own, or one you have permission to use.");
+            ImGui::BeginDisabled(!c.enabled);
+            if (button("Record", vm.voices.empty(), half)) act.recordVoiceSample = true;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (button("Import a file", false, half)) act.pickVoiceSample = true;
+            if (!c.enabled) note("Turn on \"Your mic\" (top right of My voice) to record.", kBusy);
+            if (!vm.voices.empty()) {
+                fieldLabel("My recordings");
+                note("Click a recording to speak with it.");
+                static std::string renaming, newName;  // the recording whose name is being typed
+                for (const std::string& name : vm.voices) {
+                    ImGui::PushID(name.c_str());
+                    const bool inUse = (c.localMatch || clonesVoice(c.localEngine)) && name == vm.voiceName;
+                    const float bw = ImGui::GetFrameHeight();
+                    if (renaming == name) {
+                        ImGui::SetNextItemWidth(full - (ImGui::CalcTextSize(T("Save")).x + ImGui::GetStyle().FramePadding.x * 2.f + em()) - gapX);
+                        const bool enter = ImGui::InputText("##newname", &newName, ImGuiInputTextFlags_EnterReturnsTrue);
+                        ImGui::SameLine();
+                        if (button("Save", true, ImGui::CalcTextSize(T("Save")).x + ImGui::GetStyle().FramePadding.x * 2.f + em()) || enter) {
+                            if (!newName.empty() && newName != name) {
+                                act.renameVoiceFrom = name;
+                                act.renameVoiceTo = newName;
+                            }
+                            renaming.clear();
+                        }
+                    } else {
+                        // Play, then the name (a click makes it the voice), then the two quiet ways to change it.
+                        (void)bw;
+                        if (ImGui::ArrowButton("##play", ImGuiDir_Right)) act.playVoiceSample = name;
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Play this recording"));
+                        ImGui::SameLine();
+                        const char* rename = T("Rename");
+                        const char* erase = T("Delete");
+                        const float small = ImGui::GetFontSize() * 0.9f, rowH = ImGui::GetFrameHeight();
+                        const float renameW = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.f, rename).x, eraseW = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.f, erase).x;
+                        const ImVec2 at = ImGui::GetCursorScreenPos();
+                        const bool rowHot = ImGui::IsMouseHoveringRect(ImVec2(at.x - rowH * 1.4f, at.y), ImVec2(at.x + ImGui::GetContentRegionAvail().x, at.y + rowH));
+                        const float linksW = rowHot ? renameW + eraseW + em() * 1.3f : 0.f;
+                        const float nameW = std::max(em() * 3.f, ImGui::GetContentRegionAvail().x - linksW);
+                        if (ImGui::InvisibleButton("##use", ImVec2(nameW, rowH)) && !inUse) act.useVoiceSample = name;
+                        const bool nameHot = ImGui::IsItemHovered();
+                        if (nameHot && !inUse) ImGui::SetTooltip("%s", T("Speak with this recording"));
+                        ImDrawList* d = ImGui::GetWindowDrawList();
+                        const float textY = at.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+                        float nameX = at.x;
+                        if (inUse) {
+                            d->AddCircleFilled(ImVec2(at.x + em() * 0.25f, at.y + rowH * 0.5f), em() * 0.2f, col(kSignal), 16);
+                            nameX += em() * 0.75f;
+                        }
+                        d->PushClipRect(at, ImVec2(at.x + nameW - em() * 0.3f, at.y + rowH), true);
+                        d->AddText(ImVec2(nameX, textY), col(inUse || nameHot ? kText : ImVec4(kText.x, kText.y, kText.z, 0.8f)), name.c_str());
+                        d->PopClipRect();
+                        const float smallY = at.y + (rowH - small) * 0.5f;
+                        ImGui::SameLine(0, 0);
+                        const ImVec2 r0(at.x + nameW + em() * 0.2f, at.y);
+                        if (rowHot) {
+                            ImGui::SetCursorScreenPos(r0);
+                            if (ImGui::InvisibleButton("##rename", ImVec2(renameW, rowH))) {
+                                renaming = name;
+                                newName = name;
+                            }
+                            d->AddText(ImGui::GetFont(), small, ImVec2(r0.x, smallY), col(ImGui::IsItemHovered() ? kText : kMuted), rename);
+                            const ImVec2 r1(r0.x + renameW + em() * 0.9f, at.y);
+                            ImGui::SetCursorScreenPos(r1);
+                            if (ImGui::InvisibleButton("##delete", ImVec2(eraseW, rowH))) act.forgetVoiceSample = name;
+                            d->AddText(ImGui::GetFont(), small, ImVec2(r1.x, smallY), col(ImGui::IsItemHovered() ? kDanger : kMuted), erase);
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + rowH));
+                        ImGui::Dummy(ImVec2(0, 0));
+                    }
+                    ImGui::PopID();
+                }
+            }
+        }
+        if (kCloneLocally) {  // (OmniVoice is removed from its own panel)
+            if (m.matchPackAsk) {
+                note("Remove voice matching from this PC? Its files and all your recordings are deleted.", kSignal);
+                if (button("Remove", true, half)) {
+                    act.matchPack = 3;
+                    m.matchPackAsk = false;
+                }
+                ImGui::SameLine();
+                if (button("Keep", false, half)) m.matchPackAsk = false;
+        }
+    } else {
+            char label[96];
+            std::snprintf(label, sizeof(label), T("Uninstall (%.0f MB)"), double(vm.diskBytes) / 1e6);
+            if (!clonesVoice(c.localEngine) && button(label, false, full)) m.matchPackAsk = true;  // (a cloning model is removed from its own panel)
+        }
+    } else {
+        note("Makes the voice on this PC sound like a recording of you: its tone, not its accent. Adds about 1 to 2 seconds per line, with no graphics memory.");
+        if (!vm.error.empty()) note(T(vm.error.c_str()), kDanger);
+        if (button("Download (130 MB)", false, full)) act.matchPack = 1;
+    }
+    ImGui::PopID();
+
+    }
+}
+
 void localModels(Settings& c) {
     if (!gUi || !gAct) return;
     UiModel& m = *gUi;
@@ -1827,7 +2772,7 @@ void localModels(Settings& c) {
     auto statusOf = [&](const LocalModel& lm) -> std::string {
         const LocalModelState* s = stateOf(lm.id);
         if (!s) return {};
-        if (s->stage == kModelInstalled) return T(c.localModel == lm.id ? "In use" : "Downloaded");
+        if (s->stage == kModelInstalled) return T(c.localModel == lm.id ? "Active" : "Installed");
         if (s->stage == kModelDownloading && s->total > 0) return std::to_string(int(100.0 * double(s->done) / double(s->total))) + "%";
         if (s->stage == kModelQueued || s->stage == kModelChecking || s->stage == kModelDownloading) return "...";
         return {};
@@ -2020,6 +2965,19 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     ListenSettings& l = c.listen;
 
+    {   // Who writes down what is heard. Listen can use another service than your own voice does.
+        static const char* const kWho[] = {"Same as my voice", "ElevenLabs", "Fish Audio", "This PC"};
+        l.hearWith = std::max(0, std::min(3, l.hearWith));
+        fieldLabel("Captions written by");
+        segmented("##listenhears", kWho, 4, &l.hearWith);
+        const int who = l.hearWith == 0 ? (c.runMode == kModeLocal ? 3 : c.runMode == kModeFish ? 2 : 1) : l.hearWith;
+        if (who == 1 && c.apiKey.empty()) note("Needs your ElevenLabs key (Settings > Accounts).", kBusy);
+        else if (who == 2 && c.fishKey.empty()) note("Needs your Fish Audio key (Settings > Accounts).", kBusy);
+        else if (who == 3 && !m.hearPack.installed()) note("Needs a hearing model from the Local Voice page.", kBusy);
+        else note(who == 3 ? "Written down on this PC: free, and nothing is sent anywhere."
+                           : "Every phrase other people say is paid for, by the second. \"This PC\" writes them down for free.");
+        gap(0.4f);
+    }
     fieldLabel("Listen to");
     static const char* const kSources[] = {"App", "Speakers", "Input"};
     segmented("##source", kSources, 3, &l.source);
@@ -2039,21 +2997,6 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
     sliderF("Opens above", &l.thresholdDb, -70.f, 0.f, "%.0f dB");
     note("Set the marker above the game's background sound and below the voices.");
 
-    fieldLabel("In a crowd, caption");
-    static const char* const kFocus[] = {"Everyone", "Nearby", "In front"};
-    segmented("##focus", kFocus, 3, &l.focus);
-    note(l.focus == kFocusNear    ? "Only the loudest voices, which in VRChat are the people closest to you. The chatter further away gets no captions."
-         : l.focus == kFocusFront ? "Only the voice you're facing: sound from the sides is turned down before it's written down. It can't tell in "
-                                    "front from behind, and needs stereo sound (an application or your speakers)."
-                                  : "Everyone it can hear. With many people talking at once, captions get mixed up: try Nearby or In front.");
-
-    fieldLabel("Captions appear");
-    static const char* const kPaces[] = {"Sooner", "Balanced", "Fuller"};
-    segmented("##pace", kPaces, 3, &l.pace);
-    note(l.pace == kPaceQuick  ? "Splits at short pauses. Quickest, but half sentences translate worse."
-         : l.pace == kPaceFull ? "Waits for whole sentences. Best wording, a few seconds later."
-                               : "Splits at natural pauses.");
-
     gap(0.9f);
     cardTitle("Translation");
     fieldLabel("They speak");
@@ -2068,8 +3011,24 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
     languageCombo("##listento", l.toLang, false);
     translationService(c, true);
 
-    gap(0.2f);
-    toggleRow("Tell speakers apart", &l.tellApart);
+    if (!moreRow("##morelisten", "More caption settings", "Who gets captions in a crowd, when they appear, what to skip, chatbox, size")) return;
+    fieldLabel("In a crowd, caption");
+    static const char* const kFocus[] = {"Everyone", "Nearby", "In front"};
+    segmented("##focus", kFocus, 3, &l.focus);
+    note(l.focus == kFocusNear    ? "Only the loudest voices, which in VRChat are the people closest to you. The chatter further away gets no captions."
+         : l.focus == kFocusFront ? "Only the voice you're facing: sound from the sides is turned down before it's written down. It can't tell in "
+                                    "front from behind, and needs stereo sound (an application or your speakers)."
+                                  : "Everyone it can hear. With many people talking at once, captions get mixed up: try Nearby or In front.");
+
+    fieldLabel("Captions appear");
+    static const char* const kPaces[] = {"Sooner", "Balanced", "Fuller"};
+    segmented("##pace", kPaces, 3, &l.pace);
+    note(l.pace == kPaceQuick  ? "Splits at short pauses. Quickest, but half sentences translate worse."
+         : l.pace == kPaceFull ? "Waits for whole sentences. Best wording, a few seconds later."
+                               : "Splits at natural pauses.");
+    if (c.runMode != kModeLocal || m.hearPack.stage[kHearApart] == kHearInstalled) toggleRow("Tell speakers apart", &l.tellApart);  // Local Voice: once its download is there
+    if (l.tellApart && c.fx.liveCaptions && (l.hearWith == 1 || (l.hearWith == 0 && c.runMode == kModeEleven)))
+        note("Costs more with \"Captions while they talk\" on: each phrase is then sent to ElevenLabs twice, once live and once to tell who said what.", kBusy);
     toggleRow("Show the original words", &l.showOriginal);
     toggleRow("Skip speech in my language", &l.onlyOtherLanguages);
     toggleRow("Skip sounds that aren't a voice", &l.skipNoVoice);
@@ -2507,7 +3466,14 @@ void settingsPage(UiModel& m, UiActions& act) {
     ImGui::EndChild();
     note("Missing yours? A translation file in the \"lang\" folder next to CIMABox.exe adds it (see the Read Me).");
 
-    subheading("Look");
+    subheading("View");
+    {   // Simple view (the default) or everything: one choice for the whole app.
+        static const char* const kViews[] = {"Simple", "Everything"};
+        int v = c.showAll ? 1 : 0;
+        if (segmented("##viewmode", kViews, 2, &v)) c.showAll = v == 1;
+        note(c.showAll ? "Every option on every page." : "The options most people use. The rest are behind \"More\" rows and \"+\" cards.");
+    }
+    if (section("##look", "Look", "Text size, colors, background picture")) {
     LookSettings& look = c.look;
     float pct = look.textScale * 100.f;
     if (sliderF("Text size", &pct, 85.f, 130.f, "%.0f%%")) look.textScale = std::round(pct / 5.f) * 0.05f;
@@ -2538,12 +3504,28 @@ void settingsPage(UiModel& m, UiActions& act) {
         float show = look.pictureShow * 100.f;
         if (sliderF("Picture strength", &show, 10.f, 80.f, "%.0f%%")) look.pictureShow = show / 100.f;
     }
+    {   // Pictures kept in a folder of their own: put some there, then pick one from the list.
+        const std::string current = look.picture.rfind("backgrounds/", 0) == 0 ? look.picture.substr(12) : std::string();
+        fieldLabel("From my pictures folder");
+        const float openW = ImGui::CalcTextSize(T("Open the folder")).x + ImGui::GetStyle().FramePadding.x * 2.f + em();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - openW - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::BeginCombo("##pictures", current.empty() ? T(m.pictures.empty() ? "No pictures in it yet" : "Pick a picture") : current.c_str(), ImGuiComboFlags_HeightLarge)) {
+            for (const std::string& name : m.pictures)
+                if (ImGui::Selectable(name.c_str(), name == current) && name != current) act.usePicture = name;
+            if (m.pictures.empty()) ImGui::TextColored(kMuted, "%s", T("No pictures in it yet"));
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (button("Open the folder", false, openW)) act.openPictures = true;
+        note("Put JPEG or PNG pictures in the folder and they show up in this list.");
+    }
     if (!m.pictureMsg.empty()) note(m.pictureMsg, kDanger);
     if (button("Back to the original look")) {
         look = LookSettings();  // the original look has no picture either
         act.clearPicture = true;
     }
 
+    }
     subheading("About");
     char b[320];
     std::snprintf(b, sizeof(b), TF("CIMA Box %s"), CIMA_VERSION);
@@ -2555,7 +3537,7 @@ void settingsPage(UiModel& m, UiActions& act) {
         if (b) m.setupStep = 0;
     }
     if (button("About costs and your keys")) m.showUsageNotice = true;
-    fieldLabel("Save settings in");
+    if (section("##savein", "Save settings in", "The folder your settings and log are kept in")) {
     static const char* const kPlaces[] = {"Settings folder", "Documents", "With the program"};
     int place = m.settingsPlace;
     if (segmented("##settingsplace", kPlaces, 3, &place)) act.setSettingsPlace = place;
@@ -2565,6 +3547,8 @@ void settingsPage(UiModel& m, UiActions& act) {
     note(m.settingsPath);
     if (!m.settingsError.empty()) note(T(m.settingsError), kDanger);
     buttonPair("Open settings folder", "Open log file", act.openSettingsFolder, act.openLog);
+    unloadAndCloseButton(act, -FLT_MIN);
+    note("For when a local model is stuck or won't let go of the graphics card: ends every model and engine CIMA Box runs on this PC, saves your settings, and closes. Everything loads afresh the next time you start it.");
     note("Settings save by themselves. The file holds your API keys: don't share it. The log file has no keys "
          "in it: send it to whoever helps you when something goes wrong.");
     gap(0.2f);
@@ -2574,13 +3558,20 @@ void settingsPage(UiModel& m, UiActions& act) {
     if (button("Report a problem")) act.reportProblem = true;
     note(m.reportPath.empty() ? "Opens a new report on CIMA Box's GitHub page with the basics filled in, and puts a file on your Desktop to drag into it. No keys, nothing anyone said. Needs a free GitHub account; reports there are public."
                               : "Say what happened on the page that opened, drag \"CIMA Box problem report.txt\" from your Desktop into it, and press Submit.");
+    }
     ImGui::EndChild();
 
     ImGui::SetCursorScreenPos(ImVec2(origin.x + colW + gapW, origin.y));
     beginPanel("setkeys", ImVec2(colW, avail.y), "Accounts");
-    apiKeyField("ElevenLabs API key", "##apikey", c.apiKey, m.showKey, "Required: every voice and caption comes from ElevenLabs.");
+    apiKeyField("ElevenLabs API key", "##apikey", c.apiKey, m.showKey,
+                c.runMode == kModeLocal ? "Not needed while Local Voice is on. ElevenLabs mode needs it for every voice and caption."
+                : c.runMode == kModeFish ? "Not used while Fish Audio is on. ElevenLabs mode needs it for every voice and caption."
+                                        : "Required: every voice and caption comes from ElevenLabs.");
     guideLink(m, kGuideEleven);
-    ImGui::BeginDisabled(m.loading || c.apiKey.empty());
+    apiKeyField("Fish Audio API key", "##fishkey", c.fishKey, m.showKey,
+                c.runMode == kModeFish ? "Required: every voice and caption comes from Fish Audio. Make one at fish.audio, under API keys."
+                                       : "Only for the Fish Audio mode (the switch at the top left). Make one at fish.audio, under API keys.");
+    ImGui::BeginDisabled(m.loading || c.runMode == kModeLocal || (c.runMode == kModeFish ? c.fishKey : c.apiKey).empty());
     if (button(m.loading ? "Loading voices" : "Load voices and models", true)) act.loadCatalog = true;
     ImGui::EndDisabled();
     if (!m.catalogMsg.empty()) note(T(m.catalogMsg));
@@ -2604,7 +3595,7 @@ void settingsPage(UiModel& m, UiActions& act) {
     }
     gap(0.2f);
     toggleRow("Show keys", &m.showKey);
-    subheading("Spending limit");
+    if (section("##spend", "Spending limit", "A warning, or a stop, when a session costs too much")) {
     if (m.scrollToSpend) {  // came from "Change limit": bring this part into view
         ImGui::SetScrollHereY(0.0f);
         m.scrollToSpend = false;
@@ -2619,6 +3610,19 @@ void settingsPage(UiModel& m, UiActions& act) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputFloat("##spenddollars", &c.spendDollars, 0.25f, 1.f, "%.2f");
         c.spendDollars = std::max(0.05f, c.spendDollars);
+        fieldLabel("Fish Audio per session (US$)");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputFloat("##spendfish", &c.spendFish, 0.25f, 1.f, "%.2f");
+        c.spendFish = std::max(0.05f, c.spendFish);
+        fieldLabel("DeepL letters per session");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt("##spenddeepl", &c.spendDeepl, 10000, 100000);
+        c.spendDeepl = std::max(1000, c.spendDeepl);
+        fieldLabel("Microsoft letters per session");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt("##spendmicrosoft", &c.spendMicrosoft, 10000, 100000);
+        c.spendMicrosoft = std::max(1000, c.spendMicrosoft);
+        note("Fish Audio, DeepL and Microsoft are counted by CIMA Box as they are used, at list prices. Local Voice and models on this PC are free.");
         toggleRow("Stop talking and listening at the limit", &c.spendStop);
         note(c.spendStop ? "When a limit is reached, My voice and Listen switch off until you press OK."
                          : "When a limit is reached, a notice appears at the top. Nothing stops.");
@@ -2633,6 +3637,11 @@ void settingsPage(UiModel& m, UiActions& act) {
             std::snprintf(b, sizeof(b), TF("This session so far: $%.2f. (ElevenLabs credits can't be counted: the key can't read usage.)"),
                           m.sessionDollars);
         note(b);
+        if (m.sessionFish > 0 || m.sessionDeepl > 0 || m.sessionMicrosoft > 0) {
+            std::snprintf(b, sizeof(b), TF("Also: about $%.2f on Fish Audio, %lld letters to DeepL, %lld to Microsoft."), m.sessionFish, m.sessionDeepl, m.sessionMicrosoft);
+            note(b);
+        }
+    }
     }
     ImGui::EndChild();
 
@@ -2663,7 +3672,7 @@ void settingsPage(UiModel& m, UiActions& act) {
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         ImGui::InputTextWithHint("##betakey", T("Only if you were given one"), &c.betaKey, ImGuiInputTextFlags_Password);
         if (!c.betaKey.empty()) note(m.betaNote.empty() ? "Checking the key..." : m.betaNote, m.betaNote.rfind("Beta access is on", 0) == 0 ? kText : kBusy);
-        else note("With a key, updates come from the test versions. Without one, nothing changes.");
+        else note("With a key, updates and downloads come from the beta versions. Without one, nothing changes.");
     }
     if (!m.updatesConfigured) {
         note("This copy can't update itself. Download CIMA Box from its GitHub page to get automatic updates.");
@@ -2779,20 +3788,25 @@ void textVoicePanel(UiModel& m, UiActions& act) {
     int mode = c.textTranslate ? 1 : 0;
     if (segmented("##textmode", kModes, 2, &mode)) c.textTranslate = mode == 1;
     note(c.textTranslate ? "Translates what you type, then the voice reads it." : "The voice reads what you type.");
+    const bool local = c.runMode == kModeLocal;
+    if (local && !c.textTranslate) note("Local Voice has to know the language: set \"I speak\" on My voice to the language you type in.", kBusy);
 
     fieldLabel("Voice");
     voiceCombo(m);
-    if (m.voices.empty()) {
-        if (c.apiKey.empty()) {
-            note("Add your ElevenLabs API key in Settings (bottom left) to see your voices.");
+    if (!local && m.voices.empty()) {
+        if ((c.runMode == kModeFish ? c.fishKey : c.apiKey).empty()) {
+            note(c.runMode == kModeFish ? "Add your Fish Audio API key in Settings (bottom left) to see your voices."
+                                        : "Add your ElevenLabs API key in Settings (bottom left) to see your voices.");
         } else {
             ImGui::BeginDisabled(m.loading);
             if (button(m.loading ? "Loading voices" : "Load voices and models", true)) act.loadCatalog = true;
             ImGui::EndDisabled();
         }
     }
-    fieldLabel("Model");
-    modelCombo(m.models, false, c.ttsModel);
+    if (!local) {
+        fieldLabel("Model");
+        modelCombo(m.models, false, c.ttsModel);
+    }
     if (c.textTranslate) {
         fieldLabel("I type in");
         languageCombo("##typedin", c.spokenLang, true);
@@ -3027,7 +4041,11 @@ void textPage(UiModel& m, UiActions& act) {
 // ---------------------------------------------------------------- setup walkthrough
 // Language first (before a single other word), then one question per screen.
 
-enum SetupScreen { kStepLanguage = 0, kStepWelcome, kStepKey, kStepDeepL, kStepAi, kStepUse, kStepVoice, kStepRoute, kStepRead, kStepDone, kStepCount };
+// (kStepKey is the voice service's own screen: the ElevenLabs key, the Fish Audio key, or Local Voice's downloads.)
+enum SetupScreen { kStepLanguage = 0, kStepWelcome, kStepService, kStepKey, kStepDeepL, kStepAi, kStepUse, kStepVoice, kStepRoute, kStepRead, kStepDone, kStepCount };
+
+void setupLocalModel(UiModel& m, UiActions& act);  // (with the Local Voice page, further down)
+void voiceStudio(UiModel& m, UiActions& act);
 
 bool setupShows(const UiModel& m, int step) {
     const bool speaks = (m.setupUse & (kUseVoice | kUseText)) != 0;
@@ -3465,12 +4483,89 @@ void setupLanguage(UiModel& m) {
 }
 
 void setupWelcome() {
-    setupTitle("Welcome to CIMA Box", "Let's get you set up. It takes about two minutes, and you can change everything later.");
-    setupStepLine(1, "Connect ElevenLabs, where the voices come from, plus DeepL and an AI (Gemini, Claude or OpenAI) for great translations.");
-    setupStepLine(2, "Choose what you want to do: talk, type, or read what others say.");
-    setupStepLine(3, "Choose where the voice goes, then play a test.");
+    setupTitle("Welcome to CIMA Box", "Let's get you set up. It takes a few minutes, and you can change everything later.");
+    setupStepLine(1, "Choose where the voices come from: ElevenLabs, Fish Audio, or Local Voice on your own PC.");
+    setupStepLine(2, "Add translation: DeepL and an AI (Gemini, Claude or OpenAI), or a model on this PC.");
+    setupStepLine(3, "Choose what you want to do: talk, type, or read what others say.");
+    setupStepLine(4, "Choose where the voice goes, then play a test.");
     gap(0.4f);
     note("Every step shows you exactly where to click, with pictures.");
+}
+
+// Where the voices come from. Only ever one of the three is in use.
+void setupService(UiModel& m) {
+    Settings& c = m.cfg;
+    setupTitle("Where should the voices come from?", "Pick one. Only one is in use at a time, and you can switch whenever you like.");
+    struct Opt { int mode, icon; const char* title; const char* desc; };
+    static const Opt kOpts[] = {
+        {kModeEleven, kIconSpark, "ElevenLabs", "The widest choice of voices, a voice changer, and words written down while you talk. Needs a key; the free plan is enough to try everything."},
+        {kModeFish, kIconBolt, "Fish Audio", "Voices from your Fish Audio library, your own clones included, paid by use from credit on your account. Needs a key. No voice changer."},
+        {kModeLocal, kIconSliders, "Local Voice", "Runs on this PC: free, private, and it speaks in your own cloned voice. Needs a graphics card from the last few years and a few GB of downloads."},
+    };
+    for (const Opt& o : kOpts) {
+        ImGui::PushID(o.mode);
+        if (setupCard("##service", o.icon, o.title, o.desc, c.runMode == o.mode, false) && c.runMode != o.mode) {
+            c.runMode = o.mode;
+            if (o.mode == kModeLocal && m.setupAi != kSetupLocal) m.setupAi = kSetupLocal;  // (a model on this PC goes with it; the next screens still offer the others)
+        }
+        ImGui::PopID();
+    }
+    gap(0.3f);
+    note("Later, this box at the top left switches between them:", kText);
+    guidePicture(m, kPicAppSwitch);
+}
+
+// Fish Audio: its key, and the voices of the account.
+void setupFishKey(UiModel& m, UiActions& act) {
+    chip("Required", kSignal);
+    setupTitle("Connect Fish Audio", "In this mode every voice and every word written down comes from Fish Audio. CIMA Box needs an API key: a password made just for apps.");
+    ImGui::TextColored(kMuted, "%s", T("Website:"));
+    ImGui::SameLine();
+    ImGui::TextUnformatted("fish.audio");
+    if (button("Open the page", true)) act.openUrl = "https://fish.audio";
+    gap(0.3f);
+    setupStepLine(1, "Sign in, or make an account.");
+    setupStepLine(2, "Open API keys in your account, and create a key.");
+    setupStepLine(3, "Add credit to the account. Speaking and hearing are paid from it as you use them.");
+    setupStepLine(4, "Copy the key, and paste it in the box below.");
+    gap(0.3f);
+    fieldLabel("Fish Audio API key");
+    const float checkW = std::max(em() * 7.f, ImGui::CalcTextSize(T("Check key")).x + em() * 1.6f);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - checkW - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::InputTextWithHint("##setupfishkey", T("Paste it here"), &m.cfg.fishKey, m.showKey ? 0 : ImGuiInputTextFlags_Password);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m.loading || m.cfg.fishKey.empty());
+    if (button(m.loading ? "Checking" : "Check key", true, checkW)) act.loadCatalog = true;
+    ImGui::EndDisabled();
+    toggleRow("Show keys", &m.showKey);
+    if (m.loading) {
+        note(std::string(T("Checking")) + dots(), kBusy);
+    } else if (!m.voices.empty()) {
+        char b[160];
+        std::snprintf(b, sizeof(b), TF("Connected. %d voices found."), int(m.voices.size()));
+        note(b, kVoices[2]);
+    } else if (!m.catalogMsg.empty()) {
+        note(T(m.catalogMsg), kDanger);
+    }
+    gap(0.3f);
+    note("Keys stay on this PC. A spending limit for Fish Audio is in Settings > Accounts.");
+}
+
+// Local Voice: what it needs on this PC, downloaded right here.
+void setupLocal(UiModel& m, UiActions& act) {
+    chip("Free", kVoices[2]);
+    setupTitle("Set up Local Voice", "Two downloads, and nothing leaves this PC: a hearing model that writes down what you say, and a voice model that speaks. Nothing is downloaded until you press a button.");
+    heading("1. Hearing", 1.1f);
+    note("Pick one. Fast is the lightest; Accurate Plus is the best on a graphics card.", kText);
+    gap(0.2f);
+    runOnThisPc(m, act, 0);
+    gap(0.4f);
+    heading("2. The voice model", 1.1f);
+    gap(0.2f);
+    setupLocalModel(m, act);
+    gap(0.5f);
+    note("After the setup, all of this is on the Local Voice page:", kText);
+    guidePicture(m, kPicAppLocal);
 }
 
 void setupKey(UiModel& m, UiActions& act) {
@@ -3501,7 +4596,8 @@ void setupKey(UiModel& m, UiActions& act) {
 }
 
 void setupDeepL(UiModel& m, UiActions& act) {
-    chip("Highly recommended", kBusy);
+    if (m.cfg.runMode == kModeLocal) chip("Optional", kMuted);
+    else chip("Highly recommended", kBusy);
     setupTitle("Add DeepL", "Fast, reliable translations, and the backup CIMA Box uses whenever the AI is slow or busy. "
                             "The free plan is plenty for chatting.");
     note("Without it, the backup is a free translator with a small daily limit and rougher wording.", kText);
@@ -3512,7 +4608,7 @@ void setupDeepL(UiModel& m, UiActions& act) {
 }
 
 void setupAi(UiModel& m, UiActions& act) {
-    chip("Highly recommended", kBusy);
+    if (m.cfg.runMode != kModeLocal) chip("Highly recommended", kBusy);
     setupTitle("Make translations sound real", "Gemini, Claude or OpenAI translate the way people actually talk. You only need one. "
                                                 "No key? A model on this PC works too, with limits.");
     ImGui::TextColored(kText, "%s", T("Without one, you'd miss:"));
@@ -3567,10 +4663,27 @@ void setupUseStep(UiModel& m) {
 }
 
 void setupVoice(UiModel& m, UiActions& act) {
-    setupTitle("Pick a voice", "Any voice in your ElevenLabs library, including clones of your own voice.");
-    fieldLabel("Voice");
-    voiceCombo(m);
-    if (m.voices.empty()) note("No voices yet: go back and check your ElevenLabs key.", kDanger);
+    Settings& c = m.cfg;
+    if (c.runMode == kModeLocal) {
+        setupTitle("Record your voice", "Local Voice clones the voice in a recording. About ten seconds of you talking is enough, and it stays on this PC.");
+        if (!clonesVoice(c.localEngine)) {
+            note("Pick a voice model first: go back one step.", kBusy);
+        } else {
+            if (!c.enabled) {
+                toggleRow("Your mic", &c.enabled);
+                note("Recording needs your mic switched on. Or import a sound file of your voice instead.");
+                gap(0.3f);
+            }
+            runOnThisPc(m, act, 2);
+            voiceStudio(m, act);
+        }
+    } else {
+        setupTitle("Pick a voice", c.runMode == kModeFish ? "Any voice in your Fish Audio library, including clones of your own voice."
+                                                          : "Any voice in your ElevenLabs library, including clones of your own voice.");
+        fieldLabel("Voice");
+        voiceCombo(m);
+        if (m.voices.empty()) note(c.runMode == kModeFish ? "No voices yet: go back and check your Fish Audio key." : "No voices yet: go back and check your ElevenLabs key.", kDanger);
+    }
     if (m.setupUse & kUseVoice) {
         gap(0.6f);
         fieldLabel("Your microphone");
@@ -3644,7 +4757,7 @@ void setupRouteStep(UiModel& m, UiActions& act) {
         }
     }
     gap(0.6f);
-    ImGui::BeginDisabled(c.voiceId.empty() || m.busy);
+    ImGui::BeginDisabled((c.runMode != kModeLocal && c.voiceId.empty()) || m.busy);
     if (button(m.busy ? "Playing" : "Play a test", false, em() * 9.f)) act.testSound = T("Hi! This is how my new voice sounds.");
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -3691,6 +4804,8 @@ void setupDone(UiModel& m) {
     if (m.setupUse & kUseVoice) setupPageRow("My voice", "Flip the switch at the top right, then talk.");
     if (m.setupUse & kUseText) setupPageRow("Text", "Type at the bottom and press Enter. What others say shows up there too.");
     if (m.setupUse & kUseRead) setupPageRow("Listen", "Flip the switch at the top right, and captions appear as people talk.");
+    if (m.cfg.runMode == kModeLocal) setupPageRow("Local Voice", "Your models, your recordings and fine-tuning. The first line after starting takes a moment while the model loads.");
+    setupPageRow("The box at the top left", "Switches between ElevenLabs, Fish Audio and Local Voice. Each keeps its own voice and settings.");
     gap(0.3f);
     note("Settings (bottom left) has your keys, hotkeys and the app's language, and can run this setup again.");
 }
@@ -3764,7 +4879,12 @@ void setupView(UiModel& m, UiActions& act) {
     switch (step) {
     case kStepLanguage: setupLanguage(m); break;
     case kStepWelcome: setupWelcome(); break;
-    case kStepKey: setupKey(m, act); break;
+    case kStepService: setupService(m); break;
+    case kStepKey:
+        if (m.cfg.runMode == kModeLocal) setupLocal(m, act);
+        else if (m.cfg.runMode == kModeFish) setupFishKey(m, act);
+        else setupKey(m, act);
+        break;
     case kStepDeepL: setupDeepL(m, act); break;
     case kStepAi: setupAi(m, act); break;
     case kStepUse: setupUseStep(m); break;
@@ -3784,7 +4904,7 @@ void setupView(UiModel& m, UiActions& act) {
     }
     const char* next = step == kStepDone ? "Start" : step == kStepLanguage ? "Continue" : "Next";
     bool canGo = true;
-    if (step == kStepKey && m.cfg.apiKey.empty()) next = "Skip for now";
+    if (step == kStepKey && m.cfg.runMode != kModeLocal && (m.cfg.runMode == kModeFish ? m.cfg.fishKey : m.cfg.apiKey).empty()) next = "Skip for now";
     if (step == kStepDeepL && m.cfg.deeplKey.empty()) next = "Skip for now";
     bool localStarted = false;
     for (const LocalModelState& ls : m.local.models) localStarted = localStarted || ls.stage != kModelNone;
@@ -3798,7 +4918,8 @@ void setupView(UiModel& m, UiActions& act) {
     ImGui::SetCursorScreenPos(ImVec2(colX + colW - bw, by));
     ImGui::BeginDisabled(!canGo);
     if (button(next, true, bw)) {
-        if (step == kStepKey && !m.cfg.apiKey.empty() && m.voices.empty() && !m.loading) act.loadCatalog = true;
+        if (step == kStepKey && m.cfg.runMode != kModeLocal && !(m.cfg.runMode == kModeFish ? m.cfg.fishKey : m.cfg.apiKey).empty() && m.voices.empty() && !m.loading)
+            act.loadCatalog = true;
         if (step == kStepDone) finishSetup(m);
         else m.setupStep = setupNext(m, step, 1);
     }
@@ -3846,7 +4967,23 @@ bool featureCard(const char* id, const char* title, const char* desc, bool* on) 
         ImGui::SetCursorScreenPos(after);
         ImGui::Dummy(ImVec2(0, 0));
     }
-    const bool open = !on || *on;
+    bool open = !on || *on;
+    if (!on && gUi && !gUi->cfg.showAll) {
+        // Simple view: a card with no switch of its own stays shut until its title is clicked (or a search lands on it).
+        ImGuiStorage* st = ImGui::GetStateStorage();
+        const ImGuiID key = ImGui::GetID("##cardopen");
+        open = st->GetBool(key, false) || glow || !gJump.want.empty();
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImGui::SetCursorScreenPos(p);
+        if (ImGui::InvisibleButton("##opencard", ImVec2(w, std::max(em(), after.y - p.y)))) open = !open;
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        st->SetBool(key, open);
+        const char* mark = open ? "-" : "+";
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + w - ImGui::CalcTextSize(mark).x, p.y), ImGui::GetColorU32(kMuted), mark);
+        ImGui::SetCursorScreenPos(after);
+        ImGui::Dummy(ImVec2(0, 0));
+    }
     if (open && on) gap(0.25f);
     return open;
 }
@@ -3894,6 +5031,67 @@ void featuresTalking(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     FeatureSettings& f = c.fx;
 
+    if (featureCard("chatbox", "VRChat chatbox", "Your words above your avatar, written and timed your way.", &c.chatbox)) {
+        static const char* const kShow[] = {"What I said", "Spoken as", "Both", "My own"};
+        fieldLabel("What it shows");
+        segmented("##fxchatshow", kShow, 4, &c.chatboxShow);
+        if (c.chatboxShow == kShowCustom) {
+            ImGui::InputTextMultiline("##fxchatformat", &c.chatboxFormat, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f));
+            note("Write it your way: {said} is your own words, {spoken} is what the voice said, {language} is the language it was said in.");
+        }
+        fieldLabel("At the start of every message");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputTextWithHint("##fxchatbefore", T("Nothing"), &f.chatBefore)) f.chatBefore = clipUtf8(f.chatBefore, 40);
+        fieldLabel("At the end of every message");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputTextWithHint("##fxchatafter", T("Nothing"), &f.chatAfter)) f.chatAfter = clipUtf8(f.chatAfter, 40);
+        std::string sample;
+        {   // How a message will look: your last line, or an example when there isn't one yet.
+            const std::string said = m.heardText.empty() ? std::string("Hey, how are you?") : m.heardText;
+            const std::string spoken = m.sentText.empty() ? (m.heardText.empty() ? std::string("Hola, \xC2\xBF" "c\xC3\xB3mo est\xC3\xA1s?") : said) : m.sentText;
+            const Language* into = findLanguage(c.targetLang);
+            const size_t room = chatboxRoom(f.chatBefore, f.chatAfter);
+            if (c.chatboxShow == kShowSaid) sample = said;
+            else if (c.chatboxShow == kShowSpoken) sample = spoken;
+            else if (c.chatboxShow == kShowCustom) sample = chatboxCustom(c.chatboxFormat, said, spoken, into ? into->name : "");
+            else sample = chatboxPair(spoken, said, room);
+            std::string rest = sample;
+            sample = chatboxPage(rest, room);
+            const std::string whole = chatboxWrap(sample, f.chatBefore, f.chatAfter);
+            fieldLabel("How it will look");
+            const float w = ImGui::GetContentRegionAvail().x, pad = em() * 0.7f;
+            const ImVec2 size = ImGui::CalcTextSize(whole.c_str(), nullptr, false, w - pad * 2.f), p = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + size.y + pad * 2.f), col(kBg), em() * 0.5f);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + pad, p.y + pad), col(kText), whole.c_str(), nullptr, w - pad * 2.f);
+            ImGui::Dummy(ImVec2(w, size.y + pad * 2.f));
+            size_t letters = 0;
+            for (unsigned char ch : whole) letters += (ch & 0xC0) != 0x80;
+            char count[96];
+            std::snprintf(count, sizeof(count), TF(rest.empty() ? "%d of VRChat's 144 characters." : "%d of VRChat's 144 characters. The rest doesn't fit in one message."), int(letters));
+            note(count);
+        }
+        if (button("Send a test message")) act.chatboxTest = sample;
+        gap(0.2f);
+        toggleRow("Typing dots while a line is on its way", &f.chatTyping);
+        toggleRow("Play VRChat's message sound", &f.chatSound);
+        sliderI("Take it down after", &f.chatClearSec, 0, 30, f.chatClearSec == 0 ? "VRChat decides" : "%d s");
+        note("VRChat hides a message by itself after a while. Set a time to take yours down sooner.");
+        fieldLabel("A line too long for one message");
+        static const char* const kLong[] = {"Send it in parts", "Cut it short"};
+        int cut = f.chatCut ? 1 : 0;
+        if (segmented("##fxchatlong", kLong, 2, &cut)) f.chatCut = cut == 1;
+        if (!f.chatCut) {
+            float sec = float(f.chatPartMs) / 1000.f;
+            if (sliderF("Each part stays up", &sec, 2.f, 8.f, "%.1f s")) f.chatPartMs = int(sec * 1000.f + 0.5f);
+        }
+        fieldLabel("VRChat's OSC port");
+        ImGui::SetNextItemWidth(em() * 8.f);
+        if (ImGui::InputInt("##fxchatport", &f.chatPort, 0)) f.chatPort = std::max(1, std::min(65535, f.chatPort));
+        note("9000 unless you changed it in VRChat. OSC has to be turned on in VRChat, and it takes at most one message every 1.6 seconds.");
+    }
+    featureCardEnd();
+
     bool preview = f.previewMs > 0;
     if (featureCard("cancel", "Cancel before it's spoken", "A moment to see what the voice is about to say, and stop it if it misheard you.", &preview)) {
         if (preview && f.previewMs == 0) f.previewMs = 1200;
@@ -3921,10 +5119,11 @@ void featuresTalking(UiModel& m, UiActions& act) {
         note("\"Detect automatically\" then sticks to these. Leave a list empty to allow every language.");
         if (!m.heardLanguages.empty()) {
             fieldLabel("Heard this session");
+            int offered = 0;
             for (size_t i = 0; i < m.heardLanguages.size() && i < 6; ++i) {
                 const Language* l = findLanguage(m.heardLanguages[i]);
-                if (!l) continue;
-                if (i > 0) ImGui::SameLine();
+                if (!l || !clonedHere(l->code)) continue;
+                if (offered++ > 0) ImGui::SameLine();
                 ImGui::PushID(int(i));
                 if (ImGui::SmallButton(l->name)) c.targetLang = l->code;
                 ImGui::PopID();
@@ -4106,18 +5305,22 @@ void featuresHearing(UiModel& m, UiActions& act) {
     }
     featureCardEnd();
 
+    {
     if (featureCard("live", "Captions while they talk", "Their words appear while they're still speaking, and each sentence is translated as soon as it's finished.", &f.liveCaptions)) {
         toggleRow("Translate each sentence right away", &f.liveTranslate);
         note(f.liveTranslate ? "You read the first sentence while they say the next. Needs an AI translation service on the Listen page, "
                                "and each sentence is translated a second time when the caption is finished, so it uses more AI requests."
                              : "Off: their words show as spoken, and the translation comes when they stop.");
-        note("Their voice is streamed to ElevenLabs while they talk, on top of the regular transcription, so it uses more ElevenLabs credits.");
+        if (m.cfg.runMode == kModeLocal) note("In Local Voice the words so far are heard again on this PC every second or two. Smooth with the Fast hearing model; too slow with Many languages.");
+        else note(m.cfg.listen.tellApart ? "Costs more: their voice is streamed to ElevenLabs while they talk, and with \"Tell speakers apart\" on (Listen) each phrase is sent a second time, so Listen uses about twice the credits."
+                                         : "Their voice is streamed to ElevenLabs while they talk. With \"Tell speakers apart\" off (Listen), that costs the same as captions without this.", m.cfg.listen.tellApart ? kBusy : kMuted);
     }
     featureCardEnd();
+    }
 
     if (featureCard("captions", "Caption options", nullptr, nullptr)) {
         toggleRow("Hide swearing (f***)", &f.maskCaptions);
-        toggleRow("Sound labels ([laughs], [music])", &f.soundLabels);
+        if (m.cfg.runMode != kModeLocal) toggleRow("Sound labels ([laughs], [music])", &f.soundLabels);  // ElevenLabs only
         toggleRow("Skip music and noise", &f.ignoreNoise);
         toggleRow("Big, high-contrast captions", &f.highContrast);
         toggleRow("Same voice, same color", &f.voiceIds);
@@ -4249,6 +5452,643 @@ void featuresMore(UiModel& m, UiActions& act) {
         note(m.setupCodeMsg.empty() ? "A code to paste in Discord. Never includes your keys." : m.setupCodeMsg);
     }
     featureCardEnd();
+}
+
+// ---------------------------------------------------------------- the Local Voice page
+// Tabs across the top (the voice model, your voice, fine-tuning, hearing), each made of panels of cards.
+
+// A rounded box, pressable or not. Whoever calls it draws what is inside, from its corners.
+struct LvTile { ImVec2 a, b; bool pressed, hot; };
+static LvTile lvTile(const char* id, float w, float h, bool selected, bool pressable = true) {
+    const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
+    bool pressed = false, hot = false;
+    if (pressable) {
+        pressed = ImGui::InvisibleButton(id, ImVec2(w, h));
+        hot = ImGui::IsItemHovered();
+    } else {
+        ImGui::Dummy(ImVec2(w, h));
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = em() * 0.55f;
+    dl->AddRectFilled(a, b, col(selected ? mix(kField, kSignal, 0.16f) : hot ? kFieldHover : kField), r);
+    if (selected) dl->AddRect(a, b, col(kSignal), r, 0, 1.6f);
+    if (hot && !selected) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return {a, b, pressed, hot};
+}
+
+// Text at a place, in a size of its own (wrapped when `wrap` is given).
+static void tileText(ImVec2 at, const char* text, const ImVec4& c, float scale = 1.f, bool strong = false, float wrap = 0.f) {
+    ImGui::PushFont(strong ? gSemibold : nullptr, ImGui::GetStyle().FontSizeBase * scale);
+    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, col(c), text, nullptr, wrap);
+    ImGui::PopFont();
+}
+static ImVec2 tileTextSize(const char* text, float scale, bool strong = false, float wrap = -1.f) {
+    ImGui::PushFont(strong ? gSemibold : nullptr, ImGui::GetStyle().FontSizeBase * scale);
+    const ImVec2 size = ImGui::CalcTextSize(text, nullptr, false, wrap);
+    ImGui::PopFont();
+    return size;
+}
+static void tileTip(const char* text) {
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(em() * 24.f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+// A button as wide as its word, at a place.
+static bool tileButton(const char* label, ImVec2 rightTop, bool primary, float* width = nullptr) {
+    const float w = ImGui::CalcTextSize(T(label), nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.f + em() * 0.8f;
+    ImGui::SetCursorScreenPos(ImVec2(rightTop.x - w, rightTop.y));
+    if (width) *width = w;
+    return button(label, primary, w);
+}
+
+// "1.7B Compact": a Qwen3-TTS model without the family's name, which the page already says.
+static std::string qwenTitle(const QwenModel& model) {
+    return std::string(std::strncmp(model.name, "Qwen3-TTS ", 10) == 0 ? model.name + 10 : model.name) + " " + T(model.size);
+}
+static const QwenModelState* qwenStateOf(const QwenState& q, const std::string& id) {
+    for (const QwenModelState& s : q.models)
+        if (s.id == id) return &s;
+    for (const QwenModelState& s : q.added)
+        if (s.id == id) return &s;
+    return nullptr;
+}
+
+// How the voice model is doing, in a few words (for the top of the page).
+static std::string localStatus(const UiModel& m, ImVec4& color) {
+    const Settings& c = m.cfg;
+    color = kMuted;
+    char b[240];
+    if (c.localEngine == 5) {
+        const QwenState& q = m.qwen;
+        if (!q.error.empty()) { color = kDanger; return T("Something went wrong"); }
+        if (q.loading) { color = kBusy; return T("Loading the model"); }
+        if (!q.loaded.empty() && !q.onCard) { color = kDanger; return T("On the processor: too slow for live use"); }
+        if (!q.loaded.empty()) {
+            color = kVoices[2];
+            const char* card = q.device.empty() ? T("the graphics card") : q.device.c_str();
+            if (q.cardMb > 0) std::snprintf(b, sizeof(b), TF("Ready on %s, using %.1f GB"), card, double(q.cardMb) / 1024.0);
+            else std::snprintf(b, sizeof(b), TF("Ready on %s"), card);
+            return b;
+        }
+        return T("Not loaded");
+    }
+    if (c.localEngine == 4) {
+        const ChatterState& ch = m.omniPack;
+        if (!ch.error.empty()) { color = kDanger; return T("Something went wrong"); }
+        if (ch.stage != kChatterInstalled) return T("Not installed");
+        if (ch.loading) { color = kBusy; return T("Getting ready"); }
+        if (ch.loaded && !ch.onCard) { color = kDanger; return T("On the processor: too slow for live use"); }
+        if (ch.loaded) { color = kVoices[2]; return T("Ready on the graphics card"); }
+        return T("Not loaded");
+    }
+    return std::string();
+}
+
+// The two voice models, side by side: press one to speak with it.
+static void localEngineTiles(UiModel& m) {
+    Settings& c = m.cfg;
+    static const struct { int value; const char* name; const char* brief; const char* what; } kModels[] = {
+        {5, "Qwen3-TTS", "Your own voice, cloned, in ten languages",
+         "Your own voice, cloned from a few seconds of recording, in Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish. "
+         "About a second and a half a line. Comes in two sizes, so it fits small graphics cards too."},
+        {4, "OmniVoice", "Your own voice, cloned, in every language",
+         "Your own voice, cloned from a few seconds of recording, in every language CIMA Box translates to. A second or two a line. Needs a graphics card. For personal use only, not for making money."},
+    };
+    const float full = ImGui::GetContentRegionAvail().x, gapX = em() * 0.5f, px = em() * 0.8f;
+    const float w = std::floor((full - gapX) * 0.5f);
+    float briefH = 0.f;
+    for (const auto& model : kModels) briefH = std::max(briefH, tileTextSize(T(model.brief), 0.86f, false, w - px * 2.f).y);
+    const float h = em() * 2.45f + briefH;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 2; ++i) {
+        const auto& model = kModels[i];
+        const bool picked = c.localEngine == model.value;
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + (w + gapX) * float(i), p0.y));
+        ImGui::PushID(model.value);
+        const LvTile t = lvTile("##engine", w, h, picked);
+        ImGui::PopID();
+        if (t.pressed) c.localEngine = model.value;
+        if (t.hot) tileTip(T(model.what));
+        dl->PushClipRect(t.a, t.b, true);
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 0.5f), T(model.name), kText, 1.05f, true);
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 1.9f), T(model.brief), kMuted, 0.86f, false, w - px * 2.f);
+        dl->PopClipRect();
+        if (picked) stateWord(T("Active"), ImVec2(t.b.x - px, t.a.y + em() * 0.55f));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + h));
+    ImGui::Dummy(ImVec2(full, em() * 0.1f));
+}
+
+// Qwen3-TTS: how hard it may work. A profile picked for the graphics card, or every setting by hand.
+static void qwenPerformance(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    const QwenState& q = m.qwen;
+    const float full = ImGui::GetContentRegionAvail().x, gapX = em() * 0.5f, px = em() * 0.7f;
+    if (!q.error.empty()) note(T(q.error.c_str()), kDanger);
+    else if (!q.loaded.empty() && !q.onCard) note("Loaded on the processor, where a line takes longer to make than to say. Live use needs a graphics card.", kDanger);
+
+    static const char* const kProfiles[] = {"Gaming", "Balanced", "Quality", "Custom"};
+    static const char* const kProfileModel[] = {"0.6b-q4", "1.7b-q4", "1.7b-q8"};
+    static const char* const kProfileNote[] = {
+        "The small model: the least graphics memory, leaving the most to your game.",
+        "The large model in its compact file: steadier, and closer to your voice.",
+        "The large model at full precision. Uses the most graphics memory.",
+        "Your own choice of model and settings, below.",
+    };
+    const int profile = std::max(0, std::min(3, c.omniProfile));
+    fieldLabel("Performance");
+    const int perRow = full > em() * 25.f ? 4 : 2;
+    const float w = std::floor((full - gapX * float(perRow - 1)) / float(perRow)), h = em() * 4.55f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 4; ++i) {
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + (w + gapX) * float(i % perRow), p0.y + (h + gapX) * float(i / perRow)));
+        ImGui::PushID(i);
+        const LvTile t = lvTile("##profile", w, h, profile == i);
+        ImGui::PopID();
+        if (t.pressed) c.omniProfile = i;
+        const QwenModel* pm = findQwenModel(i < 3 ? kProfileModel[i] : m.qwenUse);
+        const bool suits = m.pc.known && i == m.omniRecommended;
+        dl->PushClipRect(t.a, ImVec2(t.b.x - em() * 0.3f, t.b.y), true);
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 0.5f), T(kProfiles[i]), kText, 1.f, true);
+        const std::string model = pm ? qwenTitle(*pm) : std::string(T(i == 3 ? "Your own model" : ""));
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 1.85f), model.c_str(), kMuted, 0.85f);
+        if (pm) {
+            char mem[48];
+            std::snprintf(mem, sizeof(mem), TF("%.1f GB memory"), double(pm->cardMb) / 1024.0);
+            tileText(ImVec2(t.a.x + px, t.a.y + em() * 2.95f), mem, kMuted, 0.85f);
+        }
+        dl->PopClipRect();
+        if (suits) dl->AddCircleFilled(ImVec2(t.b.x - em() * 0.75f, t.a.y + em() * 0.95f), em() * 0.2f, col(kBusy), 16);
+        if (t.hot) tileTip(T(kProfileNote[i]));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + (h + gapX) * float((3 / perRow) + 1) - gapX));
+    ImGui::Dummy(ImVec2(full, em() * 0.1f));
+    note(kProfileNote[profile]);
+    if (m.pc.known && profile != 3) {
+        char b[240];
+        const char* card = m.pc.gpu.empty() ? T("none found") : m.pc.gpu.c_str();
+        if (profile == m.omniRecommended) std::snprintf(b, sizeof(b), TF("The one that suits this PC's graphics card (%s)."), card);
+        else std::snprintf(b, sizeof(b), TF("%s suits this PC's graphics card best (%s)."), T(kProfiles[m.omniRecommended]), card);
+        note(b, profile == m.omniRecommended ? kMuted : kBusy);
+    }
+
+    const QwenModel* use = findQwenModel(m.qwenUse);
+    const QwenModelState* useState = qwenStateOf(q, m.qwenUse);
+    if (use && m.pc.known && m.pc.gpuBytes > 0) {  // will it fit on this card?
+        const double cardGb = double(m.pc.gpuBytes) / 1073741824.0, needGb = double(use->cardMb) / 1024.0;
+        char b[240];
+        if (needGb > cardGb) {
+            std::snprintf(b, sizeof(b), TF("This model takes about %.1f GB of graphics memory, and this card has %.0f GB. Pick a smaller one."), needGb, cardGb);
+            note(b, kDanger);
+        } else if (needGb > cardGb * 0.6) {
+            std::snprintf(b, sizeof(b), TF("This model takes %.1f of this card's %.0f GB, which leaves little for a game."), needGb, cardGb);
+            note(b, kBusy);
+        }
+    }
+    if (use && useState && useState->stage == kQwenNone) {
+        gap(0.2f);
+        char label[120];
+        std::snprintf(label, sizeof(label), TF("Download %s %s (%.1f GB)"), use->name, T(use->size), use->gb);
+        if (button(label, true, full)) act.qwenGet = use->id;
+        note("Needs a graphics card from the last few years (NVIDIA, AMD or Intel) and a hearing model, on the Hearing tab. Nothing is downloaded until you press this.");
+    }
+    if (profile == 3) {
+        fieldLabel("Custom settings");
+        toggleRow("Run on the graphics card", &c.qwenOnCard);
+        note("Off runs it on the processor, where a line takes longer to make than to say.");
+        toggleRow("Continue from my recording", &c.qwenCloser);
+        note("The speech picks up where your recording leaves off, which follows your voice more closely. Off clones from the sound of the voice alone, a little faster.");
+        sliderF("Variation", &c.qwenTemp, 0.5f, 1.3f, "%.2f");
+        note("How freely each sound is picked (temperature). Lower is steadier and slower-spoken; higher is livelier and less predictable.");
+        sliderF("Top-p", &c.qwenTopP, 0.5f, 1.f, "%.2f");
+        sliderI("Top-k", &c.qwenTopK, 10, 100, "%d");
+        note("Both narrow the choice of sounds to the likeliest ones. Lower values are safer and flatter.");
+        sliderF("Repetition penalty", &c.qwenRepeat, 1.f, 1.3f, "%.2f");
+        note("Keeps it from dwelling on one sound. Raise it a little if lines trail off or stutter.");
+        if (button("Back to the makers' settings", false, full)) {
+            const QwenSampling d;
+            c.qwenTemp = d.temperature;
+            c.qwenTopP = d.topP;
+            c.qwenTopK = d.topK;
+            c.qwenRepeat = d.repeatPenalty;
+            c.qwenCloser = c.qwenOnCard = true;
+        }
+    }
+    gap(0.3f);
+    note("Speaks Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish. "
+         "Made by Alibaba's Qwen team, and run by llama.cpp. Clone your own voice, or one you have permission to use.");
+}
+
+// One model as a card: its name and size, how much of the graphics card it takes, and the one thing to press.
+static void qwenModelCard(UiModel& m, UiActions& act, const QwenModelState& s, const std::string& title, const std::string& sub, int cardMb, const char* blurb) {
+    Settings& c = m.cfg;
+    const bool inUse = m.qwenUse == s.id, loading = s.stage == kQwenDownloading;
+    const float full = ImGui::GetContentRegionAvail().x, px = em() * 0.85f;
+    const float h = em() * (s.error.empty() ? 4.5f : 5.7f);
+    ImGui::PushID(s.id.c_str());
+    const LvTile t = lvTile("##card", full, h, inUse && s.stage == kQwenInstalled, false);
+    const ImVec2 after(t.a.x, t.b.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const bool hot = ImGui::IsMouseHoveringRect(t.a, t.b) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const float rightX = t.b.x - px, actionsW = em() * 7.5f;
+    dl->PushClipRect(t.a, ImVec2(rightX - actionsW, t.b.y), true);
+    tileText(ImVec2(t.a.x + px, t.a.y + em() * 0.55f), title.c_str(), kText, 1.f, true);
+    tileText(ImVec2(t.a.x + px, t.a.y + em() * 1.85f), sub.c_str(), kMuted, 0.86f);
+    dl->PopClipRect();
+    const float lineY = t.a.y + em() * 3.15f;
+    if (loading) {  // how far the download is
+        const float f = s.total ? float(std::min(1.0, double(s.got) / double(s.total))) : 0.f;
+        const float bw = full - px * 2.f - em() * 3.f, bh = std::max(3.f, em() * 0.32f);
+        dl->AddRectFilled(ImVec2(t.a.x + px, lineY + em() * 0.3f), ImVec2(t.a.x + px + bw, lineY + em() * 0.3f + bh), col(kFieldActive), bh * 0.5f);
+        dl->AddRectFilled(ImVec2(t.a.x + px, lineY + em() * 0.3f), ImVec2(t.a.x + px + bw * f, lineY + em() * 0.3f + bh), col(kSignal), bh * 0.5f);
+        char pct[16];
+        std::snprintf(pct, sizeof(pct), "%d%%", int(f * 100.f));
+        tileText(ImVec2(rightX - tileTextSize(pct, 0.86f).x, lineY - em() * 0.05f), pct, kBusy, 0.86f);
+    } else if (cardMb > 0) {  // how much of the graphics card's memory it takes
+        float x = t.a.x + px;
+        if (m.pc.known && m.pc.gpuBytes > 0) {
+            const float f = float(double(cardMb) * 1048576.0 / double(m.pc.gpuBytes));
+            const float bw = em() * 6.f, bh = std::max(3.f, em() * 0.32f), by = lineY + em() * 0.3f;
+            dl->AddRectFilled(ImVec2(x, by), ImVec2(x + bw, by + bh), col(kFieldActive), bh * 0.5f);
+            dl->AddRectFilled(ImVec2(x, by), ImVec2(x + bw * std::min(1.f, f), by + bh), col(f > 1.f ? kDanger : f > 0.6f ? kBusy : kVoices[2]), bh * 0.5f);
+            x += bw + em() * 0.6f;
+        }
+        char mem[96];
+        std::snprintf(mem, sizeof(mem), TF("%.1f GB of graphics memory"), double(cardMb) / 1024.0);
+        dl->PushClipRect(t.a, ImVec2(rightX, t.b.y), true);
+        tileText(ImVec2(x, lineY - em() * 0.05f), mem, kMuted, 0.86f);
+        dl->PopClipRect();
+    }
+    if (!s.error.empty()) {
+        dl->PushClipRect(t.a, ImVec2(rightX, t.b.y), true);
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 4.3f), T(s.error.c_str()), kDanger, 0.86f);
+        dl->PopClipRect();
+    }
+    // At the right: the one thing to press, and the quiet way out under it.
+    const ImVec2 at(rightX, t.a.y + em() * 0.5f);
+    if (loading) {
+        if (tileButton("Stop", at, false)) act.qwenStop = s.id;
+    } else if (s.stage == kQwenInstalled) {
+        if (inUse) {
+            stateWord(T("In use"), ImVec2(rightX, t.a.y + em() * 0.65f));
+        } else if (tileButton("Use", at, true)) {  // (a model picked by hand is the Custom profile)
+            c.omniProfile = 3;
+            c.qwenModel = s.id;
+        }
+        if (hot) {
+            const char* word = T("Remove");
+            if (textLink("##remove", word, ImVec2(rightX - ImGui::CalcTextSize(word).x, t.a.y + em() * 2.85f), false)) act.qwenRemove = s.id;
+        }
+    } else if (tileButton("Download", at, false)) {
+        act.qwenGet = s.id;
+    }
+    if (blurb && hot && ImGui::GetMousePos().x < rightX - actionsW) tileTip(T(blurb));
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(after);
+    ImGui::Dummy(ImVec2(full, em() * 0.15f));
+}
+
+// Qwen3-TTS: every model there is, the fine-tuned ones that were added, and the way to remove it all.
+static void qwenModels(UiModel& m, UiActions& act) {
+    const QwenState& q = m.qwen;
+    const float full = ImGui::GetContentRegionAvail().x, half = (full - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    note("Download only what you'll use. Press Use to speak with a model.");
+    gap(0.2f);
+    for (const QwenModel& model : qwenCatalog()) {
+        const QwenModelState* s = qwenStateOf(q, model.id);
+        if (!s) continue;
+        char sub[96];
+        std::snprintf(sub, sizeof(sub), TF(s->stage == kQwenInstalled ? "%.1f GB on this PC" : "%.1f GB download"), model.gb);
+        qwenModelCard(m, act, *s, qwenTitle(model), sub, model.cardMb, model.blurb);
+    }
+    if (!q.added.empty()) {
+        fieldLabel("Fine-tuned on your recordings");
+        for (const QwenModelState& mine : q.added) {
+            char sub[96];
+            std::snprintf(sub, sizeof(sub), TF("%.1f GB on this PC"), double(mine.bytes) / 1e9);
+            qwenModelCard(m, act, mine, mine.id.size() > 6 ? mine.id.substr(6) : mine.id, sub, 0, nullptr);
+        }
+    }
+    if (q.diskBytes > 0) {
+        gap(0.4f);
+        if (m.qwenAsk) {
+            note("Remove Qwen3-TTS from this PC? Every model file and its engine are deleted. Your recordings stay.", kSignal);
+            if (button("Remove", true, half)) {
+                act.qwenRemoveAll = true;
+                m.qwenAsk = false;
+            }
+            ImGui::SameLine();
+            if (button("Keep", false, half)) m.qwenAsk = false;
+        } else {
+            char label[96];
+            std::snprintf(label, sizeof(label), T("Uninstall Qwen3-TTS (%.1f GB)"), double(q.diskBytes) / 1e9);
+            if (button(label, false, full)) m.qwenAsk = true;
+        }
+    }
+}
+
+// Qwen3-TTS: the recording it speaks with, what that recording says, and whether your tone picks the take.
+static void qwenVoicePanel(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    const float full = ImGui::GetContentRegionAvail().x;
+    const QwenModelState* useState = qwenStateOf(m.qwen, m.qwenUse);
+    if (!useState || useState->stage != kQwenInstalled) {
+        note("Download a model first, on the Voice model tab.", kText);
+        return;
+    }
+    fieldLabel("Voice");
+    voiceCombo(m);
+    if (button(m.previewing == "local" ? "Stop" : "Preview", true, full)) m.previewWanted = m.previewing == "local" ? "stop" : "local";
+    const std::string& voice = m.matchPack.voiceName;
+    if (!voice.empty()) {
+        // The recording's words: heard by the hearing model, and corrected here when it got them wrong.
+        static bool editing = false;  // (as of the frame before)
+        if (m.qwenWordsOf != voice || (!editing && m.qwenWordsEdit != m.omniPack.voiceText)) {
+            m.qwenWordsOf = voice;
+            m.qwenWordsEdit = m.omniPack.voiceText;
+        }
+        fieldLabel("What the recording says");
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::InputTextMultiline("##qwenwords", &m.qwenWordsEdit, ImVec2(full, ImGui::GetTextLineHeight() * 4.6f), ImGuiInputTextFlags_WordWrap);
+        ImGui::PopTextWrapPos();
+        editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            act.qwenWordsOf = voice;
+            act.qwenWords = m.qwenWordsEdit;
+        }
+        note(m.omniPack.voiceText.empty()
+                 ? "Not written down yet. The hearing model does it at the first line, or type the words here. With them, the voice follows your recording more closely."
+                 : "Correct anything that isn't what you said. The voice follows your recording more closely when these words match it.");
+    } else {
+        note("Speaking in the model's own voice. Record yours, on the right, to sound like you.");
+    }
+    gap(0.3f);
+    toggleRow("Carry my emotion", &c.emotion);
+    note("Your tone picks the matching recording. A line you say loud and bright is spoken from your Excited take, a quiet one from your Quiet take. Record them in the voice studio. Laughs and sighs aren't carried over by this model.");
+}
+
+// Fine-tuning, in the order it is done: the recordings, the settings, then the training and adding what it made.
+// The training itself runs outside CIMA Box.
+static void qwenTuneStep(UiModel& m, UiActions& act, int step, bool& toVoiceTab) {
+    Settings& c = m.cfg;
+    const QwenState& q = m.qwen;
+    const float full = ImGui::GetContentRegionAvail().x, gapX = em() * 0.5f, px = em() * 0.8f;
+    const std::string& voice = m.matchPack.voiceName;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (step == 0) {
+        if (voice.empty()) {
+            note("Pick one of your recordings as the voice first: the training is for that voice.", kBusy);
+            if (button("Go to My voice", true, full)) toVoiceTab = true;
+            return;
+        }
+        const std::string family = QwenVoice::voiceFamily(voice);
+        std::vector<const std::string*> names;
+        for (const std::string& one : m.matchPack.voices)
+            if (QwenVoice::voiceFamily(one) == family) names.push_back(&one);
+        // The voice and how many recordings it has, large.
+        const float h = em() * 4.4f;
+        const LvTile t = lvTile("##tunevoice", full, h, false, false);
+        char count[16];
+        std::snprintf(count, sizeof(count), "%d", int(names.size()));
+        tileText(ImVec2(t.a.x + px, t.a.y + em() * 0.55f), count, kText, 2.f, true);
+        const float cw = tileTextSize(count, 2.f, true).x + em() * 0.7f;
+        dl->PushClipRect(t.a, ImVec2(t.b.x - px * 0.5f, t.b.y), true);
+        tileText(ImVec2(t.a.x + px + cw, t.a.y + em() * 0.75f), family.c_str(), kText, 1.f, true);
+        tileText(ImVec2(t.a.x + px + cw, t.a.y + em() * 2.05f), T(names.size() == 1 ? "recording of this voice" : "recordings of this voice"), kMuted, 0.86f);
+        dl->PopClipRect();
+        ImGui::SetCursorScreenPos(ImVec2(t.a.x, t.b.y));
+        ImGui::Dummy(ImVec2(full, em() * 0.2f));
+        for (size_t i = 0; i < names.size() && i < 6; ++i) {
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.9f);
+            ImGui::TextColored(*names[i] == voice ? kText : kMuted, "%s", names[i]->c_str());
+            ImGui::PopFont();
+        }
+        if (names.size() > 6) {
+            char more[48];
+            std::snprintf(more, sizeof(more), TF("and %d more"), int(names.size()) - 6);
+            note(more);
+        }
+        gap(0.2f);
+        char b[400];
+        std::snprintf(b, sizeof(b), TF("Every recording named after it is used (%s 2, %s 3...), with its Excited and Quiet takes, each with the words heard in it."), family.c_str(), family.c_str());
+        note(b);
+        note("A few minutes of speech is a good start: the more recordings, the better.");
+        if (button("Record more in the voice studio", false, full)) gVoiceStudio = true;
+    }
+    if (step == 1) {
+        fieldLabel("Model to start from");
+        static const struct { const char* name; const char* what; } kSizes[] = {
+            {"0.6B", "The small model. Needs about 15 GB of free disk space."},
+            {"1.7B", "The large model. Needs about 30 GB of free disk space."},
+        };
+        const float w = std::floor((full - gapX) * 0.5f);
+        float whatH = 0.f;
+        for (const auto& size : kSizes) whatH = std::max(whatH, tileTextSize(T(size.what), 0.86f, false, w - px * 2.f).y);
+        const float h = em() * 2.4f + whatH;
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        for (int i = 0; i < 2; ++i) {
+            ImGui::SetCursorScreenPos(ImVec2(p0.x + (w + gapX) * float(i), p0.y));
+            ImGui::PushID(i);
+            const LvTile t = lvTile("##tunesize", w, h, c.tuneLarge == (i == 1));
+            ImGui::PopID();
+            if (t.pressed) c.tuneLarge = i == 1;
+            dl->PushClipRect(t.a, t.b, true);
+            tileText(ImVec2(t.a.x + px, t.a.y + em() * 0.5f), kSizes[i].name, kText, 1.05f, true);
+            tileText(ImVec2(t.a.x + px, t.a.y + em() * 1.85f), T(kSizes[i].what), kMuted, 0.86f, false, w - px * 2.f);
+            dl->PopClipRect();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + h));
+        ImGui::Dummy(ImVec2(full, em() * 0.1f));
+        sliderI("Times through the recordings", &c.tuneEpochs, 1, 20, "%d");
+        sliderI("Recordings per step", &c.tuneBatch, 1, 16, "%d");
+        static const char* const kRateWords[5] = {"Gentlest", "Gentle", "Medium", "Default", "Strongest"};
+        static const char* const kRateNumbers[5] = {"0.000002", "0.000005", "0.00001", "0.00002", "0.00005"};
+        int rate = std::max(0, std::min(4, c.tuneLr));
+        sliderHeader("Learning rate", kRateNumbers[rate]);
+        if (segmented("##tunerate", kRateWords, 5, &rate, full)) c.tuneLr = rate;
+        gap(0.2f);
+        note("The settings of the Qwen team's training. More times through and a higher learning rate change the voice more, and past a point make it worse: start with these.");
+        const QwenTune d;
+        const bool changed = c.tuneEpochs != d.epochs || c.tuneBatch != d.batch || c.tuneLr != 3;
+        ImGui::BeginDisabled(!changed);
+        if (button("Back to the makers' settings", false, full)) {
+            c.tuneEpochs = d.epochs;
+            c.tuneBatch = d.batch;
+            c.tuneLr = 3;
+        }
+        ImGui::EndDisabled();
+    }
+    if (step == 2) {
+        note("The training runs outside CIMA Box, with the Qwen team's own training code. CIMA Box prepares the folder it needs, and loads the model that comes out.");
+        chip("NVIDIA graphics card", kBusy);
+        chip("Python 3.10 or newer", kBusy);
+        ImGui::BeginDisabled(q.tuneBusy || voice.empty());
+        if (button("Create the training folder", true, full)) act.qwenTuneWrite = true;
+        ImGui::EndDisabled();
+        if (q.tuneBusy) note("Working on it.", kBusy);
+        else if (!q.tuneNote.empty()) note(T(q.tuneNote.c_str()), q.tuneFailed ? kDanger : kText);
+        else if (voice.empty()) note("Pick a voice first, in step 1.");
+        if (!q.tuneFolder.empty()) {
+            if (button("Open the folder", false, full)) act.qwenTuneOpen = true;
+            note("\"Read me first\" in that folder has the steps to run the training.");
+        }
+        gap(0.5f);
+        {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            dl->AddLine(p, ImVec2(p.x + full, p.y), col(kLine));
+        }
+        gap(0.5f);
+        note("When the training has finished, add the model it made. It then appears on the Voice model tab.", kText);
+        ImGui::BeginDisabled(q.tuneBusy);
+        if (button("Add a fine-tuned model", false, full)) act.qwenTuneAdd = true;
+        ImGui::EndDisabled();
+        if (!q.added.empty()) {
+            char b[96];
+            std::snprintf(b, sizeof(b), TF(q.added.size() == 1 ? "%d fine-tuned model added." : "%d fine-tuned models added."), int(q.added.size()));
+            note(b);
+        }
+    }
+}
+
+// The setup's voice model part: the two models to pick from, then what the picked one needs.
+void setupLocalModel(UiModel& m, UiActions& act) {
+    localEngineTiles(m);
+    if (m.cfg.localEngine == 5) {
+        qwenPerformance(m, act);
+        const QwenModel* use = findQwenModel(m.qwenUse);
+        const QwenModelState* s = qwenStateOf(m.qwen, m.qwenUse);
+        if (use && s && s->stage != kQwenNone) {  // downloading, or there already
+            char sub[96];
+            std::snprintf(sub, sizeof(sub), TF(s->stage == kQwenInstalled ? "%.1f GB on this PC" : "%.1f GB download"), use->gb);
+            qwenModelCard(m, act, *s, qwenTitle(*use), sub, use->cardMb, nullptr);
+        }
+    } else if (m.cfg.localEngine == 4) {
+        runOnThisPc(m, act, 1);
+    }
+}
+
+void localPage(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    enum { kTabModel = 0, kTabVoice = 1, kTabTune = 2, kTabHear = 3 };
+    static int tab = kTabModel;
+    static const bool forTest = [] {  // (for tests: a picture of one tab)
+        if (std::getenv("CIMA_TEST_TUNE")) tab = kTabTune;
+        if (const char* v = std::getenv("CIMA_TEST_LOCAL_TAB")) tab = std::max(0, std::min(3, std::atoi(v)));
+        return true;
+    }();
+    (void)forTest;
+    const bool qwen = c.localEngine == 5;
+    // "Find a setting" opens the tab the setting is on.
+    if (gJump.want == "Hearing your words") tab = kTabHear;
+    if (gJump.want == "Sounding like you" || gJump.want == "Match my voice") tab = kTabVoice;
+    if (!qwen && tab == kTabTune) tab = kTabModel;
+
+    const char* names[4];
+    int ids[4], count = 0, at = 0;
+    static const char* const kTabNames[] = {"Voice model", "My voice", "Fine-tuning", "Hearing"};
+    names[count] = kTabNames[kTabModel]; ids[count++] = kTabModel;
+    names[count] = kTabNames[kTabVoice]; ids[count++] = kTabVoice;
+    if (qwen) { names[count] = kTabNames[kTabTune]; ids[count++] = kTabTune; }
+    names[count] = kTabNames[kTabHear]; ids[count++] = kTabHear;
+    for (int i = 0; i < count; ++i)
+        if (ids[i] == tab) at = i;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float tabsW = std::min(avail.x, em() * (qwen ? 30.f : 23.f)), rowH = ImGui::GetFrameHeight();
+    if (segmented("##localtab", names, count, &at, tabsW)) tab = ids[at];
+    {   // At the right of the tabs: how the voice model is doing.
+        ImVec4 color;
+        const std::string status = localStatus(m, color);
+        // (At the far right: the way out when a model is stuck.)
+        const float outW = ImGui::CalcTextSize(T("Press again to close CIMA Box")).x + ImGui::GetStyle().FramePadding.x * 2.f + em() * 0.8f;
+        const bool outFits = avail.x - tabsW > outW + em() * 1.5f;
+        if (outFits) {
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + avail.x - outW, origin.y));
+            unloadAndCloseButton(act, outW);
+            if (ImGui::IsItemHovered()) tileTip(T("Ends every model and engine CIMA Box runs on this PC, saves your settings, and closes. Everything loads afresh the next time you start it."));
+            ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + rowH));
+            ImGui::Dummy(ImVec2(0, 0));
+        }
+        const float room = avail.x - tabsW - em() * 2.4f - (outFits ? outW + em() * 1.2f : 0.f);
+        if (!status.empty() && room > em() * 7.f) {
+            const ImVec2 ts = tileTextSize(status.c_str(), 0.92f);
+            const float w = std::min(ts.x, room), x = origin.x + avail.x - w - (outFits ? outW + em() * 1.2f : 0.f);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddCircleFilled(ImVec2(x - em() * 0.75f, origin.y + rowH * 0.5f), em() * 0.24f, col(color), 16);
+            dl->PushClipRect(ImVec2(x, origin.y), ImVec2(x + w, origin.y + rowH), true);
+            tileText(ImVec2(x, origin.y + (rowH - ts.y) * 0.5f), status.c_str(), color.x == kMuted.x && color.y == kMuted.y && color.z == kMuted.z ? kMuted : kText, 0.92f);
+            dl->PopClipRect();
+        }
+    }
+    gap(0.5f);
+
+    const float gapW = em() * 1.2f;
+    ImVec2 top = ImGui::GetCursorScreenPos();
+    // A panel is as tall as what is in it, up to the bottom of the page; past that it scrolls.
+    static std::map<std::string, float> heights;  // how tall each panel's contents were, the frame before
+    const char* open = "";
+    const auto panel = [&](const char* id, float x, float w, const char* title) {
+        ImGui::SetCursorScreenPos(ImVec2(top.x + x, top.y));
+        const float room = std::max(em() * 8.f, origin.y + avail.y - top.y);
+        const bool tall = heights[id] > room;
+        beginPanel(id, ImVec2(w, room), title, !tall);
+        open = id;
+    };
+    const auto endPanel = [&] {
+        heights[open] = ImGui::GetCursorPosY() + em() * 0.9f;
+        ImGui::EndChild();
+    };
+    bool toVoiceTab = false;
+    if (tab == kTabModel) {
+        const float leftW = std::floor((avail.x - gapW) * 0.5f), rightW = avail.x - leftW - gapW;
+        panel("lvmodel", 0, leftW, "Voice model");
+        note("The voice model Local Voice speaks with. Press one to use it.");
+        gap(0.2f);
+        localEngineTiles(m);
+        if (qwen) qwenPerformance(m, act);
+        endPanel();
+        panel("lvmodels", leftW + gapW, rightW, qwen ? "Models" : "OmniVoice");
+        if (qwen) qwenModels(m, act);
+        else runOnThisPc(m, act, 1);
+        endPanel();
+    } else if (tab == kTabVoice) {
+        const float leftW = std::floor((avail.x - gapW) * 0.5f), rightW = avail.x - leftW - gapW;
+        if (qwen) {
+            panel("lvvoice", 0, leftW, "The voice it speaks with");
+            qwenVoicePanel(m, act);
+            endPanel();
+        }
+        panel("lvmatch", qwen ? leftW + gapW : 0, qwen ? rightW : leftW, "Sounding like you");
+        if (kCloneLocally || clonesVoice(c.localEngine)) runOnThisPc(m, act, 2);
+        else note("The quick voices can't be made to sound like you. Pick OmniVoice on the Voice model tab to clone a recording of your voice.", kText);
+        endPanel();
+    } else if (tab == kTabTune) {
+        note("Cloning copies your voice from one recording, at once. Fine-tuning goes further: it trains the model itself on many recordings of you.", kText);
+        gap(0.3f);
+        top = ImGui::GetCursorScreenPos();
+        const float colW = std::floor((avail.x - gapW * 2.f) / 3.f);
+        static const char* const kSteps[] = {"1. Your recordings", "2. Training settings", "3. Train and add"};
+        static const char* const kStepIds[] = {"lvtune0", "lvtune1", "lvtune2"};
+        for (int i = 0; i < 3; ++i) {
+            panel(kStepIds[i], (colW + gapW) * float(i), i == 2 ? avail.x - (colW + gapW) * 2.f : colW, kSteps[i]);
+            qwenTuneStep(m, act, i, toVoiceTab);
+            endPanel();
+        }
+    } else {
+        const float leftW = std::floor((avail.x - gapW) * 0.5f), rightW = avail.x - leftW - gapW;
+        panel("lvhear", 0, leftW, "Hearing your words");
+        runOnThisPc(m, act, 0);
+        endPanel();
+        panel("lvhearmore", leftW + gapW, rightW, "Good to know");
+        runOnThisPc(m, act, 3);
+        endPanel();
+    }
+    if (toVoiceTab) tab = kTabVoice;
+    voiceStudio(m, act);
 }
 
 void featuresPage(UiModel& m, UiActions& act) {

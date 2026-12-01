@@ -1,5 +1,6 @@
 #include "cleansound.h"
 
+#include "updater.h"
 #include "http.h"
 
 #include <algorithm>
@@ -305,6 +306,7 @@ struct CleanSound::Impl {
         HttpRequest r;
         r.url = gPackUrl;
         r.followRedirects = true;
+        betaRedirect(r);  // (the beta repository's copy, with beta access)
         r.timeoutSec = 1800;
         r.stallSec = 30;
         const ByteSink sink = [&](const char* data, size_t n) {

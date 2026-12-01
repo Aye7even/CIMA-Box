@@ -20,6 +20,7 @@
 #include "audio.h"
 #include "cleansound.h"
 #include "core.h"
+#include "fish.h"
 #include "eleven.h"
 #include "extras.h"
 #include "focus.h"
@@ -27,8 +28,12 @@
 #include "osc.h"
 #include "translate.h"
 #include "voiceid.h"
+#include "hear.h"
 
 namespace {
+
+// Which service writes Listen's captions: its own choice, or the mode in use. 0 ElevenLabs, 1 this PC, 2 Fish Audio.
+int hearingOf(const ListenConfig& c) { return c.hearService >= 0 ? c.hearService : localOnly() ? 1 : fishOnly() ? 2 : 0; }
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
@@ -429,6 +434,7 @@ struct Listener::Impl {
         bool wasOn = false, wasOpen = false, sourceOk = false;
         auto lastAudio = Clock::now(), lastSilence = lastAudio, lastChat = lastAudio - milliseconds(kChatboxGapMs);
         auto nextTry = lastAudio, nextAppCheck = lastAudio;
+        int chatGapMs = kChatboxGapMs;
 
         while (running) {
             ListenSettings s;
@@ -436,7 +442,11 @@ struct Listener::Impl {
             {
                 std::lock_guard<std::mutex> lk(mtx);
                 s = cfg.s;
-                if (!chatText.empty() && msSince(lastChat) >= kChatboxGapMs) chat.swap(chatText);
+                // A caption too long for one message goes in parts, each left up 4 s to be read.
+                if (!chatText.empty() && msSince(lastChat) >= chatGapMs) {
+                    chat = chatboxNext(chatText);
+                    chatGapMs = chatText.empty() ? kChatboxGapMs : std::max(kChatboxGapMs, chatboxStyle().partMs);
+                }
             }
             if (!chat.empty()) {
                 osc.chatbox(chat);
@@ -588,7 +598,7 @@ struct Listener::Impl {
                 LiveStt::Options o;
                 {
                     std::lock_guard<std::mutex> lk(mtx);
-                    want = cfg.liveCaptions && !cfg.apiKey.empty();
+                    want = cfg.liveCaptions && !cfg.apiKey.empty() && hearingOf(cfg) == 0;  // (ElevenLabs' live transcription)
                     o.apiKey = cfg.apiKey;
                     o.language = onlyLanguage(cfg.s) ? std::string() : cfg.s.fromLang;  // only this language: it says what it heard
                 }
@@ -647,16 +657,26 @@ struct Listener::Impl {
     // Captions while they talk: every ~1.5 s of new speech, the unfinished phrase is transcribed (not
     // translated) and shown as it is. The finished phrase replaces it as usual.
     size_t liveFrom = 0;  // capture thread only: phrase length at the last look
+    std::string liveParts;  // mtx: the words so far of this phrase, when a paid service hears it part by part
     void showLiveWords(const std::vector<int16_t>& sofar) {
         ListenConfig c;
         {
             std::lock_guard<std::mutex> lk(mtx);
             c = cfg;
         }
-        if (!c.liveCaptions || c.apiKey.empty()) return;
-        if (sofar.size() < liveFrom) liveFrom = 0;  // a new phrase
+        if (!c.liveCaptions || (c.apiKey.empty() && hearingOf(c) != 1)) return;  // this PC hears it here: no key needed
+        if (sofar.size() < liveFrom) {  // a new phrase
+            liveFrom = 0;
+            std::lock_guard<std::mutex> lk(mtx);
+            liveParts.clear();
+        }
         if (sofar.size() < size_t(Segmenter::kRate) * 3 / 2 || sofar.size() - liveFrom < size_t(Segmenter::kRate) * 3 / 2) return;
         if (liveBusy.exchange(true)) return;
+        // A service that charges by the second hears only what is new since the last look, and the words are
+        // added on. (Hearing the whole phrase again each time made a nine-second phrase cost forty.) This PC
+        // hears it whole, which is free and reads better.
+        const bool byParts = hearingOf(c) != 1;
+        const size_t partFrom = byParts ? liveFrom : 0;
         liveFrom = sofar.size();
         if (liveThread.joinable()) liveThread.join();
         uint64_t id;
@@ -672,9 +692,10 @@ struct Listener::Impl {
             }
             id = liveId;
         }
-        liveThread = std::thread([this, pcm = sofar, c, id] {
+        liveThread = std::thread([this, pcm = std::vector<int16_t>(sofar.begin() + long(partFrom), sofar.end()), c, id, byParts] {
             Eleven api;
             api.apiKey = c.apiKey;
+            api.service = c.hearService;
             api.http.cancel = &cancel;
             api.useFeature = kUseLive;
             std::string text, lang, err;
@@ -683,6 +704,10 @@ struct Listener::Impl {
                 text = applyWordFixes(text, c.words);
                 if (c.maskSwears) text = maskSwears(text);
                 std::lock_guard<std::mutex> lk(mtx);
+                if (byParts) {
+                    liveParts += (liveParts.empty() ? "" : " ") + text;
+                    text = liveParts;
+                }
                 for (Caption& cap : feed)
                     if (cap.id == id && cap.pending) {  // still being spoken or translated: show the words so far
                         cap.live = true;
@@ -981,6 +1006,7 @@ struct Listener::Impl {
                 }
             }
         }
+        api.service = c.hearService;
         if (!fromLive && !api.transcribeTurns(*toWrite, sttLang, c.s.tellApart, t, err, events, c.soundLabels)) { fail(job.id, err); return; }
         const int sttMs = msSince(tStart);
         int trMs = 0;
@@ -999,6 +1025,28 @@ struct Listener::Impl {
         // service sometimes puts two people talking over each other into one line: when that line's
         // words clearly come from two places, it becomes two lines, one per person.
         const bool stereo = panUseful(job.pan);
+        if (!fromLive && job.live.valid() && c.s.tellApart) {
+            // This phrase was heard twice: live, and again here to tell who said what. Counted, to see how often
+            // the second time finds more than one person, and whether the sound's direction would have said so.
+            static std::atomic<int> twice{0}, several{0}, steadyOne{0}, steadySeveral{0};
+            int people = 0;
+            for (const SpeakerTurn& tr : t.turns) people = std::max(people, tr.speaker + 1);
+            std::vector<int16_t> where(job.pan);
+            bool steady = false;
+            if (stereo && where.size() >= 20) {  // one direction: the middle four fifths of it lie close together
+                std::sort(where.begin(), where.end());
+                steady = where[where.size() * 9 / 10] - where[where.size() / 10] < 32767 / 5;
+            }
+            const int n = ++twice;
+            if (people > 1) ++several;
+            if (steady) ++(people > 1 ? steadySeveral : steadyOne);
+            if (n == 10 || n % 50 == 0) {
+                char b[260];
+                std::snprintf(b, sizeof(b), "Listen: %d phrases heard twice to tell speakers apart; %d had more than one person. From one direction: %d, of which %d had more than one person.",
+                              n, several.load(), steadyOne.load() + steadySeveral.load(), steadySeveral.load());
+                logLine(b);
+            }
+        }
         if (stereo) {
             int nextSpeaker = 0;
             for (const SpeakerTurn& tr : t.turns) nextSpeaker = std::max(nextSpeaker, tr.speaker + 1);

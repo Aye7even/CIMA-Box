@@ -1907,6 +1907,22 @@ std::string withoutTypedLaughter(const std::string& s) {
 // something to answer. The instructions say what the tag means (see aiInstructions).
 std::string fenced(const std::string& line) { return "<said>" + line + "</said>"; }
 
+// Whether a line ends as a question: "?", "？" or "؟", with spaces, closing quotes, brackets and "!"
+// after it allowed; in Japanese also "か" or "の" before a full stop.
+bool endsAsQuestion(std::string s, const std::string& code) {
+    auto ends = [&](const char* t) { const size_t n = std::strlen(t); return s.size() >= n && s.compare(s.size() - n, n, t) == 0; };
+    static const char* const kAfter[] = {" ", "\"", "'", "!", ")", "\xEF\xBC\x81", "\xE2\x80\x9D", "\xE2\x80\x99", "\xE3\x80\x8D", "\xE3\x80\x8F"};
+    for (bool cut = true; cut;) {
+        cut = false;
+        for (const char* a : kAfter)
+            if (ends(a)) { s.resize(s.size() - std::strlen(a)); cut = true; }
+    }
+    if (ends("?") || ends("\xEF\xBC\x9F") || ends("\xD8\x9F")) return true;
+    if (code != "ja") return false;
+    if (ends("\xE3\x80\x82")) s.resize(s.size() - 3);
+    return ends("\xE3\x81\x8B") || ends("\xE3\x81\xAE");
+}
+
 // A look at an AI's line that costs nothing: no second service, no tokens, no wait. It can't tell
 // whether the line means what was said. It only catches what can be seen from the letters alone, and
 // says what it saw ("" when nothing): the line then goes to DeepL or Microsoft instead.
@@ -1967,6 +1983,14 @@ std::string oddAnswer(const std::string& said, const std::string& got, const Tra
         }
         if (!any && words >= 3) return std::string("no ") + to.name + " writing in it";  // one or two words can be names
     }
+    // A question answered: a small model takes the speaker's question as one put to it and says its own
+    // answer after the translation. Seen from the end alone: what was said ends as a question, the line
+    // doesn't. Not judged where questions are written without the mark, or when the line ends in a [tag].
+    // shortcut: catches an answered question only, not other added words; compare meanings (a second ask) if those matter.
+    static const std::string kNoMark = " th hy el my km lo ";
+    if (kNoMark.find(" " + code + " ") == std::string::npos && !got.empty() && got.back() != ']' && endsAsQuestion(said, "") &&
+        !endsAsQuestion(got, code))
+        return "what was said is a question, and the line doesn't end as one";
     if (said.size() >= 48 && got.size() * 6 < said.size()) return "far shorter than what was said";
     return {};
 }

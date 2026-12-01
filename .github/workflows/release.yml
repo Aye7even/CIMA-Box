@@ -8,11 +8,18 @@
 # A few minutes later the release is on GitHub, and everyone's CIMA Box offers the update.
 # Needs (once): update_key.txt committed in the repo, and the repository secret
 # UPDATE_SIGNING_KEY holding the matching private key. See DEVELOPING.md, "Publishing updates".
+#
+# The same file serves the private test repository ("<repo>-beta"): a version tag pushed there publishes a
+# test version that only people with a beta key get. The program built there still names the public
+# repository as its home, and adds "-beta" itself when it has a key.
+#
+# "Run workflow" on the Actions tab builds and signs only, to check that a build works. It publishes nothing.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write   # to create the release
@@ -27,7 +34,7 @@ jobs:
         shell: bash
         run: |
           v=$(grep -oE 'project\(CIMABox VERSION [0-9]+(\.[0-9]+)*' CMakeLists.txt | grep -oE '[0-9]+(\.[0-9]+)*$')
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "v$v" != "$GITHUB_REF_NAME" ]; then
             echo "::error::The tag is $GITHUB_REF_NAME but CMakeLists.txt says $v. Make them the same."
             exit 1
           fi
@@ -44,7 +51,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          cmake -B build -DCIMA_UPDATE_REPO="$GITHUB_REPOSITORY"
+          cmake -B build -DCIMA_UPDATE_REPO="${GITHUB_REPOSITORY%-beta}"
           cmake --build build --config Release
 
       - name: Sign
@@ -83,6 +90,7 @@ jobs:
       # fetched from that project's own releases and attached to ours, so the app only ever asks
       # this repository. If this step fails the release still goes out; only that button won't work.
       - name: Voice fingerprint pack
+        if: github.event_name == 'push'
         continue-on-error: true
         shell: bash
         env:
@@ -109,6 +117,7 @@ jobs:
       # from that project's own releases. If this step fails the release still goes out; laughs and
       # coughs then aren't picked up with live transcription, and the app says so.
       - name: Sound recognition pack
+        if: github.event_name == 'push'
         continue-on-error: true
         shell: bash
         env:
@@ -138,6 +147,7 @@ jobs:
       # project's own releases. If this step fails the release still goes out; Listen then sends
       # every phrase as before, and the app says so.
       - name: Voice detection pack
+        if: github.event_name == 'push'
         continue-on-error: true
         shell: bash
         env:
@@ -161,7 +171,226 @@ jobs:
           ls -la cp/out
           (cd cp/out && 7z a -tzip ../../cimabox-clean-win-x64.zip ./* > /dev/null)
 
+      # Hearing on this PC (Settings > Run on this PC): two packs to choose from, each a speech model
+      # and the same open-source library as above. Fast is SenseVoice (the general 2024 model; the 2025
+      # one is Cantonese only), Many languages is Whisper turbo. If this step fails the release still
+      # goes out; only those two buttons won't work.
+      - name: Hearing packs
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHERPA_VERSION: v2.0.3
+        run: |
+          set -euo pipefail
+          mkdir -p hp/in hp/fast hp/many
+          gh release download "$SHERPA_VERSION" --repo k2-fsa/sherpa-onnx --dir hp/in             --pattern 'sherpa-onnx-v*-win-x64-shared-MT-Release-lib.tar.bz2'
+          gh release download asr-models --repo k2-fsa/sherpa-onnx --dir hp/in             --pattern 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2'             --pattern 'sherpa-onnx-whisper-turbo.tar.bz2'
+          for f in hp/in/*.tar.bz2; do tar -xjf "$f" -C hp/in; done
+          find hp/in -name '*.dll' -exec cp {} hp/fast/ \;
+          cp hp/fast/*.dll hp/many/
+          cp hp/in/sherpa-onnx-sense-voice-*/model.int8.onnx hp/fast/model.onnx
+          cp hp/in/sherpa-onnx-sense-voice-*/tokens.txt hp/fast/tokens.txt
+          cp hp/in/sherpa-onnx-whisper-turbo/turbo-encoder.int8.onnx hp/many/encoder.onnx
+          cp hp/in/sherpa-onnx-whisper-turbo/turbo-decoder.int8.onnx hp/many/decoder.onnx
+          cp hp/in/sherpa-onnx-whisper-turbo/turbo-tokens.txt hp/many/tokens.txt
+          test -f hp/fast/sherpa-onnx-c-api.dll
+          test -s hp/fast/model.onnx
+          test -s hp/many/encoder.onnx
+          ls -la hp/fast hp/many
+          (cd hp/fast && 7z a -tzip ../../cimabox-hear-fast-win-x64.zip ./* > /dev/null)
+          (cd hp/many && 7z a -tzip ../../cimabox-hear-many-win-x64.zip ./* > /dev/null)
+
+      # Speaking on this PC (Settings > Run on this PC): Supertonic 3 (31 languages, runs on the
+      # processor) and the same open-source library as above. If this step fails the release still goes
+      # out; only that button won't work.
+      - name: Speaking pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHERPA_VERSION: v2.0.3
+        run: |
+          set -euo pipefail
+          mkdir -p tp/in tp/out
+          gh release download "$SHERPA_VERSION" --repo k2-fsa/sherpa-onnx --dir tp/in --pattern 'sherpa-onnx-v*-win-x64-shared-MT-Release-lib.tar.bz2'
+          gh release download tts-models --repo k2-fsa/sherpa-onnx --dir tp/in --pattern 'sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2'
+          for f in tp/in/*.tar.bz2; do tar -xjf "$f" -C tp/in; done
+          find tp/in -name '*.dll' -exec cp {} tp/out/ ';'
+          cp tp/in/sherpa-onnx-supertonic-3-tts-int8-*/*.onnx tp/in/sherpa-onnx-supertonic-3-tts-int8-*/tts.json tp/out/
+          cp tp/in/sherpa-onnx-supertonic-3-tts-int8-*/*.bin tp/in/sherpa-onnx-supertonic-3-tts-int8-*/LICENSE tp/out/
+          test -f tp/out/sherpa-onnx-c-api.dll
+          test -s tp/out/vocoder.int8.onnx
+          test -s tp/out/voice.bin
+          ls -la tp/out
+          (cd tp/out && 7z a -tzip ../../cimabox-speak-win-x64.zip ./* > /dev/null)
+
+      # Voice matching (Settings > Run on this PC): OpenVoice V2's tone converter (MIT), converted here
+      # from its makers' files by tools/voicematch/export.py, and ONNX Runtime from the same library
+      # download as above. If this step fails the release still goes out; only that button won't work.
+      - name: Voice matching pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHERPA_VERSION: v2.0.3
+        run: |
+          set -euo pipefail
+          mkdir -p mp/in mp/out mp/converter
+          gh release download "$SHERPA_VERSION" --repo k2-fsa/sherpa-onnx --dir mp/in --pattern 'sherpa-onnx-v*-win-x64-shared-MT-Release-lib.tar.bz2'
+          tar -xjf mp/in/*.tar.bz2 -C mp/in
+          find mp/in -name 'onnxruntime*.dll' -exec cp {} mp/out/ ';'
+          curl -sSfL -o mp/converter/checkpoint.pth https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main/converter/checkpoint.pth
+          curl -sSfL -o mp/converter/config.json https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main/converter/config.json
+          curl -sSfL -o mp/code.zip https://github.com/myshell-ai/OpenVoice/archive/refs/heads/main.zip
+          (cd mp && 7z x -y code.zip > /dev/null)
+          python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --quiet onnx onnxscript librosa
+          PYTHONUTF8=1 python tools/voicematch/export.py mp/OpenVoice-main mp/converter mp/out > mp/export.log 2>&1 || { tail -n 30 mp/export.log; exit 1; }
+          test -f mp/out/onnxruntime.dll
+          test -s mp/out/voice.onnx
+          test -s mp/out/match.onnx
+          ls -la mp/out
+          (cd mp/out && 7z a -tzip ../../cimabox-voicematch-win-x64.zip ./* > /dev/null)
+
+      # The Chinese voice for speaking on this PC: MeloTTS (Chinese with English words, MIT), as the
+      # speech library's project packs it. It unpacks into the speaking pack's own "zh" folder and uses its library.
+      - name: Chinese voice pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p zp/in zp/out
+          gh release download tts-models --repo k2-fsa/sherpa-onnx --dir zp/in --pattern 'vits-melo-tts-zh_en.tar.bz2'
+          tar -xjf zp/in/*.tar.bz2 -C zp/in
+          cp -r zp/in/vits-melo-tts-zh_en/. zp/out/
+          rm -f zp/out/model.int8.onnx
+          test -s zp/out/model.onnx
+          test -s zp/out/lexicon.txt
+          test -d zp/out/dict
+          (cd zp/out && 7z a -tzip ../../cimabox-speak-zh-win-x64.zip ./* > /dev/null)
+
+      # Telling speakers apart for Local Voice's Listen: a model that finds where the voice changes
+      # (pyannote segmentation 3.0, MIT) and the voice model the fingerprint pack uses. Two model
+      # files; they run in the hearing pack's library.
+      - name: Speakers apart pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ap/in ap/out
+          gh release download speaker-segmentation-models --repo k2-fsa/sherpa-onnx --dir ap/in --pattern 'sherpa-onnx-pyannote-segmentation-3-0.tar.bz2'
+          gh release download speaker-recongition-models --repo k2-fsa/sherpa-onnx --dir ap/in --pattern 'wespeaker_en_voxceleb_CAM++.onnx'
+          tar -xjf ap/in/*.tar.bz2 -C ap/in
+          cp ap/in/sherpa-onnx-pyannote-segmentation-3-0/model.onnx ap/out/segmentation.onnx
+          cp 'ap/in/wespeaker_en_voxceleb_CAM++.onnx' ap/out/embedding.onnx
+          test -s ap/out/segmentation.onnx
+          test -s ap/out/embedding.onnx
+          (cd ap/out && 7z a -tzip ../../cimabox-hear-apart-win-x64.zip ./* > /dev/null)
+
+      # Hearing on the graphics card for Local Voice: whisper.cpp (MIT) built here with Vulkan, which NVIDIA,
+      # AMD and Intel cards all have (its own releases only have processor and NVIDIA builds), and Whisper
+      # large-v3 turbo in its format, compressed. About 620 MB. Built in a short folder: one of its build
+      # steps fails when the path gets long.
+      - name: Hearing on the graphics card pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install vulkan-sdk --version=1.4.363.0 -y --no-progress
+          export VULKAN_SDK="$(ls -d /c/VulkanSDK/*/ | head -1 | sed 's:/$::')"
+          export PATH="$VULKAN_SDK/Bin:$PATH"
+          mkdir -p /c/w hc/out
+          curl -sSfL -o /c/w/src.zip https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.zip
+          (cd /c/w && 7z x -y src.zip > /dev/null)
+          cmake -S /c/w/whisper.cpp-1.9.6 -B /c/w/b -DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_SDL2=OFF
+          cmake --build /c/w/b --config Release -j 4
+          for f in whisper ggml ggml-base ggml-cpu ggml-vulkan; do cp "/c/w/b/bin/Release/$f.dll" hc/out/; done
+          cp /c/w/whisper.cpp-1.9.6/LICENSE hc/out/LICENSE-whisper.cpp.txt
+          curl -sSfL -o hc/out/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+          test -s hc/out/ggml-large-v3-turbo-q5_0.bin
+          test -f hc/out/ggml-vulkan.dll
+          (cd hc/out && 7z a -tzip -mx1 ../../cimabox-hear-card-win-x64.zip ./* > /dev/null)
+
+      # OmniVoice for Local Voice (k2-fsa; the model is CC BY-NC, its sound part under Boson AI's Higgs Audio 2
+      # licence: both go in the pack as NOTICE.txt and LICENSE-higgs-audio.txt). There is no ONNX version from
+      # its makers, so this converts their PyTorch files with tools/omnivoice (export.py, then pack.py) and adds
+      # ONNX Runtime with DirectML. The speech part's numbers are 2.4 GB, more than one file of a
+      # release may be, so they go up as two pieces that the app puts back together. About 2.9 GB in all.
+      - name: OmniVoice pack
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --quiet transformers==5.24.1 accelerate pydub librosa soundfile onnx==1.23.2 onnxruntime==1.24.4 huggingface_hub
+          python -m pip install --quiet --no-deps omnivoice==0.2.1
+          mkdir -p ov/official ov/export ov/out
+          python -c "from huggingface_hub import snapshot_download; snapshot_download('k2-fsa/OmniVoice', local_dir='ov/official')"
+          python tools/omnivoice/export.py ov/official ov/export
+          rm -f ov/official/model.safetensors ov/official/audio_tokenizer/model.safetensors
+          python tools/omnivoice/pack.py ov/official ov/export ov/out
+          rm -rf ov/export
+          # ONNX Runtime with DirectML, from Microsoft's NuGet packages, under a name of its own (see chatter.cpp).
+          mkdir -p ov/nuget
+          curl -sSfL -o ov/nuget/ort.zip https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4
+          curl -sSfL -o ov/nuget/dml.zip https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4
+          (cd ov/nuget && 7z x -y ort.zip -oort > /dev/null && 7z x -y dml.zip -odml > /dev/null)
+          cp ov/nuget/ort/runtimes/win-x64/native/onnxruntime.dll ov/out/onnxruntime-dml.dll
+          cp ov/nuget/dml/bin/x64-win/DirectML.dll ov/out/
+          test -s ov/out/speech.onnx.data
+          test -s ov/out/listen.onnx
+          test -s ov/out/default_voice.read
+          test -f ov/out/onnxruntime-dml.dll
+          split -b 1300m -d -a 1 ov/out/speech.onnx.data ov/piece
+          mv ov/piece0 cimabox-omnivoice-speech.part1
+          mv ov/piece1 cimabox-omnivoice-speech.part2
+          test ! -e ov/piece2
+          rm ov/out/speech.onnx.data
+          (cd ov/out && 7z a -tzip -mx1 ../../cimabox-omnivoice-win-x64.zip ./* > /dev/null)
+
+      - name: Qwen3-TTS model files
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Alibaba's own weights, converted for llama.cpp: each size in a compact and a full file, and the part that
+          # reads a recording and makes the sound. The sound part is kept in bf16: in any other precision the
+          # engine makes speech several times slower. Converted with the llama.cpp build the files were checked with.
+          python -m pip install --quiet torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --quiet transformers==5.24.1 sentencepiece numpy huggingface_hub
+          git clone --quiet --depth 1 --branch b12798 https://github.com/ggml-org/llama.cpp qw/llama.cpp
+          curl -sSfL -o qw/bin.zip https://github.com/ggml-org/llama.cpp/releases/download/b12798/llama-b12798-bin-win-cpu-x64.zip
+          (cd qw && 7z x -y bin.zip -obin > /dev/null)
+          quantize=$(find qw/bin -name llama-quantize.exe | head -1)
+          export PYTHONPATH="$PWD/qw/llama.cpp/gguf-py"
+          for size in 0.6B 1.7B; do
+            low=$(echo "$size" | tr 'B' 'b')
+            python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-TTS-12Hz-$size-Base', local_dir='qw/$size')"
+            python qw/llama.cpp/convert_hf_to_gguf.py "qw/$size" --outtype q8_0 --outfile "cimabox-qwen3-tts-$low-q8.gguf"
+            python qw/llama.cpp/convert_hf_to_gguf.py "qw/$size" --outtype bf16 --outfile "qw/$low-full.gguf"
+            "$quantize" "qw/$low-full.gguf" "cimabox-qwen3-tts-$low-q4.gguf" Q4_K_M
+            python qw/llama.cpp/convert_hf_to_gguf.py "qw/$size" --mmproj --outtype bf16 --outfile "cimabox-qwen3-tts-$low-sound.gguf"
+            rm -rf "qw/$size" "qw/$low-full.gguf"
+            test -s "cimabox-qwen3-tts-$low-q4.gguf"
+            test -s "cimabox-qwen3-tts-$low-q8.gguf"
+            test -s "cimabox-qwen3-tts-$low-sound.gguf"
+          done
+
       - name: Publish the release
+        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -170,6 +399,38 @@ jobs:
           if [ -f cimabox-voiceid-win-x64.zip ]; then extra="cimabox-voiceid-win-x64.zip"; fi
           if [ -f cimabox-sounds-win-x64.zip ]; then extra="$extra cimabox-sounds-win-x64.zip"; fi
           if [ -f cimabox-clean-win-x64.zip ]; then extra="$extra cimabox-clean-win-x64.zip"; fi
+          for z in cimabox-hear-fast-win-x64.zip cimabox-hear-many-win-x64.zip cimabox-hear-apart-win-x64.zip cimabox-hear-card-win-x64.zip cimabox-speak-win-x64.zip cimabox-speak-zh-win-x64.zip cimabox-voicematch-win-x64.zip cimabox-omnivoice-win-x64.zip cimabox-omnivoice-speech.part1 cimabox-omnivoice-speech.part2 cimabox-qwen3-tts-0.6b-q4.gguf cimabox-qwen3-tts-0.6b-q8.gguf cimabox-qwen3-tts-0.6b-sound.gguf cimabox-qwen3-tts-1.7b-q4.gguf cimabox-qwen3-tts-1.7b-q8.gguf cimabox-qwen3-tts-1.7b-sound.gguf; do if [ -f "$z" ]; then extra="$extra $z"; fi; done
+          before=$(gh release view --json tagName -q .tagName 2>/dev/null || true)  # the newest release until now
           gh release create "$GITHUB_REF_NAME" \
             build/Release/CIMABox.exe build/Release/CIMABox.exe.sig CIMABox-windows.zip $extra \
             --title "CIMA Box ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
+          # A pack that couldn't be made this time is carried over from the release before, one file at a time,
+          # so no download button stops working because one of the steps above failed.
+          if [ -n "$before" ] && [ "$before" != "$GITHUB_REF_NAME" ]; then
+            have=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name')
+            for name in $(gh release view "$before" --json assets -q '.assets[].name'); do
+              case "$name" in CIMABox.exe|CIMABox.exe.sig|CIMABox-windows.zip) continue ;; esac
+              if ! printf '%s\n' "$have" | grep -qxF "$name"; then
+                echo "Carrying $name over from $before"
+                mkdir -p carry
+                if gh release download "$before" --pattern "$name" --dir carry; then
+                  gh release upload "$GITHUB_REF_NAME" "carry/$name" || echo "::warning::Couldn't attach $name."
+                else
+                  echo "::warning::Couldn't fetch $name from $before."
+                fi
+                rm -rf carry
+              fi
+            done
+          fi
+
+      # "Run workflow": the built and signed program, kept for three days to look at. Nothing is published.
+      - name: Keep the build (a check run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CIMABox-check-build
+          retention-days: 3
+          path: |
+            build/Release/CIMABox.exe
+            build/Release/CIMABox.exe.sig
+            CIMABox-windows.zip

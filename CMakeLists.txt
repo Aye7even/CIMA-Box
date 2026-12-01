@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CIMABox VERSION 3.1.9 LANGUAGES C CXX)
+project(CIMABox VERSION 3.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,6 +70,7 @@ add_executable(cimabox
   src/main.cpp
   src/ui.cpp
   src/eleven.cpp
+  src/fish.cpp
   src/translate.cpp
   src/http.cpp
   src/listen.cpp
@@ -98,6 +99,11 @@ add_executable(cimabox
   src/soundid.cpp
   src/cleansound.cpp
   src/voiceid.cpp
+  src/hear.cpp
+  src/speak.cpp
+  src/voicematch.cpp
+  src/chatter.cpp
+  src/qwen.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${IMGUI_DRAW_RTL}
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -272,4 +278,32 @@ endif()
 if(MSVC)
   target_compile_options(cima_quality PRIVATE /utf-8)
   target_compile_definitions(cima_quality PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Checks OmniVoice the way the app runs it, without the app (tools/omnivoice/omni_test.cpp says how).
+#   cmake --build build --config Release --target cima_omni
+add_executable(cima_omni EXCLUDE_FROM_ALL tools/omnivoice/omni_test.cpp src/chatter.cpp src/hear.cpp src/http.cpp src/updater.cpp)
+target_include_directories(cima_omni PRIVATE src ${json_SOURCE_DIR}/single_include)
+target_link_libraries(cima_omni PRIVATE CURL::libcurl Threads::Threads)
+if(WIN32)
+  target_link_libraries(cima_omni PRIVATE ws2_32 bcrypt)
+  target_compile_definitions(cima_omni PRIVATE NOMINMAX)
+endif()
+if(MSVC)
+  target_compile_options(cima_omni PRIVATE /utf-8)
+  target_compile_definitions(cima_omni PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Checks Qwen3-TTS the way the app runs it, without the app (tools/qwen3tts/qwen_test.cpp says how).
+#   cmake --build build --config Release --target cima_qwen
+add_executable(cima_qwen EXCLUDE_FROM_ALL tools/qwen3tts/qwen_test.cpp src/qwen.cpp src/localai.cpp src/hear.cpp src/http.cpp src/updater.cpp)
+target_include_directories(cima_qwen PRIVATE src ${json_SOURCE_DIR}/single_include)
+target_link_libraries(cima_qwen PRIVATE CURL::libcurl Threads::Threads)
+if(WIN32)
+  target_link_libraries(cima_qwen PRIVATE ws2_32 bcrypt pdh)
+  target_compile_definitions(cima_qwen PRIVATE NOMINMAX)
+endif()
+if(MSVC)
+  target_compile_options(cima_qwen PRIVATE /utf-8)
+  target_compile_definitions(cima_qwen PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()

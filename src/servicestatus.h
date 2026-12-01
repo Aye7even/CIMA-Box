@@ -15,6 +15,7 @@ struct ServiceStatus {
     std::string page;    // the status page people can open
     int health = kHealthUnknown;
     std::string detail;  // "All Systems Operational", or the current incident's title
+    std::string word;    // its state in a word or two, where the usual ones (Working, Outage...) don't say it
 };
 
 class StatusWatcher {

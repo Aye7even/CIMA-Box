@@ -8,3 +8,7 @@ update_private_key.pem
 cimabox.json
 cimabox.before-going-back.json
 voicechanger.json
+
+# Local release builds and test copies
+build-rel/
+test-build/

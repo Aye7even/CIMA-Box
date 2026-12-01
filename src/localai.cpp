@@ -1,5 +1,7 @@
 #include "localai.h"
 
+#include "engine.h"
+
 #include "http.h"
 
 #include <nlohmann/json.hpp>
@@ -24,6 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 #include <pdh.h>
 #else
 #include <csignal>
@@ -122,11 +125,10 @@ struct Sha256 {
 
 // ---------------------------------------------------------------- running the engine
 
+}  // namespace
+
 #ifdef _WIN32
-struct Proc {
-    HANDLE process = nullptr, job = nullptr;
-};
-std::wstring quoted(const std::wstring& s) { return L"\"" + s + L"\""; }
+static std::wstring quoted(const std::wstring& s) { return L"\"" + s + L"\""; }
 
 bool spawn(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd, const fs::path& logFile, Proc& p) {
     SECURITY_ATTRIBUTES sa;
@@ -185,18 +187,15 @@ void endProc(Proc& p) {
     p.process = nullptr;
     p.job = nullptr;
 }
-fs::path unzipTool() {
+static fs::path unzipTool() {
     wchar_t sys[MAX_PATH];
     const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
     return fs::path(std::wstring(sys, n)) / L"tar.exe";  // part of Windows since Windows 10 (1803); it reads .zip
 }
-std::vector<std::string> unzipArgs(const fs::path& zip, const fs::path& into) {
+static std::vector<std::string> unzipArgs(const fs::path& zip, const fs::path& into) {
     return {"-xf", zip.u8string(), "-C", into.u8string()};
 }
 #else
-struct Proc {
-    pid_t pid = -1;
-};
 bool spawn(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd, const fs::path& logFile, Proc& p) {
     const pid_t pid = fork();
     if (pid < 0) return false;
@@ -244,9 +243,11 @@ void endProc(Proc& p) {
     }
     p.pid = -1;
 }
-fs::path unzipTool() { return "/usr/bin/unzip"; }
-std::vector<std::string> unzipArgs(const fs::path& zip, const fs::path& into) { return {"-o", "-q", zip.string(), "-d", into.string()}; }
+static fs::path unzipTool() { return "/usr/bin/unzip"; }
+static std::vector<std::string> unzipArgs(const fs::path& zip, const fs::path& into) { return {"-o", "-q", zip.string(), "-d", into.string()}; }
 #endif
+
+namespace {
 
 std::string randomHex(int chars) {
     std::random_device rd;
@@ -327,6 +328,31 @@ long graphicsMemoryMb(const wchar_t* counter, const std::wstring& pidPart) {
     PdhCloseQuery(query);
     return result;
 }
+}  // namespace
+int endEnginesUnder(const std::filesystem::path& under) {
+    std::wstring root = under.wstring();
+    for (wchar_t& ch : root) ch = wchar_t(towlower(ch));
+    int ended = 0;
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snap, &entry); more; more = Process32NextW(snap, &entry)) {
+        if (_wcsicmp(entry.szExeFile, L"llama-server.exe") != 0) continue;
+        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+        if (!process) continue;
+        wchar_t path[MAX_PATH * 2];
+        DWORD size = DWORD(sizeof(path) / sizeof(*path));
+        if (QueryFullProcessImageNameW(process, 0, path, &size)) {
+            std::wstring where(path, size);
+            for (wchar_t& ch : where) ch = wchar_t(towlower(ch));
+            if (where.compare(0, root.size(), root) == 0 && TerminateProcess(process, 1)) ++ended;
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(snap);
+    return ended;
+}
 long cardInUseMb() {
     // (For tests: a game filling the card can be pretended with CIMA_TEST_CARD_IN_USE_MB.)
     if (const char* pretend = std::getenv("CIMA_TEST_CARD_IN_USE_MB")) return std::atol(pretend);
@@ -336,9 +362,13 @@ long engineOnCardMb(const Proc& p) {
     if (!p.process) return -1;
     return graphicsMemoryMb(L"\\GPU Process Memory(*)\\Dedicated Usage", L"pid_" + std::to_wstring(GetProcessId(p.process)) + L"_");
 }
+namespace {
 #else
+}  // namespace
+int endEnginesUnder(const std::filesystem::path&) { return 0; }
 long cardInUseMb() { return -1; }
 long engineOnCardMb(const Proc&) { return -1; }
+namespace {
 #endif
 
 // How much of the model the engine put on the graphics card, from what it wrote while loading
@@ -611,6 +641,182 @@ bool pickGpuDevice(const std::string& listing, const std::string& preferred, std
 
 // ---------------------------------------------------------------- LocalAi
 
+// Downloads `url` to `file` (going on from what's already there). `done` is kept up to date.
+// "" when it's all there; otherwise why not ("cancelled" when stopped).
+std::string fetchFile(const std::string& url, const fs::path& file, uint64_t size, std::atomic<bool>& cancel,
+                      const std::function<void(uint64_t)>& progress) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        uint64_t have = fileSize(file);
+        if (size > 0 && have == size) return {};
+        if (size > 0 && have > size) {  // not this file's beginning: start over
+            std::error_code ec;
+            fs::remove(file, ec);
+            have = 0;
+        }
+        std::ofstream out(file, std::ios::binary | std::ios::app);
+        if (!out) return "Couldn't write to " + file.filename().string() + ".";
+        std::atomic<bool> writeFailed{false};
+        uint64_t got = have;
+        const ByteSink sink = [&](const char* p, size_t n) {
+            out.write(p, std::streamsize(n));
+            if (!out) writeFailed = true;
+            got += n;
+            progress(got);
+        };
+        Http http;
+        http.cancel = &cancel;
+        http.stop = &writeFailed;
+        HttpRequest r;
+        r.url = url;
+        r.sink = &sink;
+        r.followRedirects = true;       // both GitHub and Hugging Face hand downloads to a file server
+        r.timeoutSec = 12 * 60 * 60;    // big files on slow connections
+        r.stallSec = 60;                // ...but not one that stopped moving
+        if (have > 0) r.headers.push_back("Range: bytes=" + std::to_string(have) + "-");
+        long status = 0;
+        std::string body, err;
+        const bool ok = http.perform(r, status, body, err);
+        out.close();
+        if (cancel) return "cancelled";
+        if (writeFailed) return kDiskFull;
+        if (!ok) return kNoNet;
+        if (status == 416 || (have > 0 && status == 200)) {
+            // It wouldn't go on from the middle (200 means it sent the whole file again, after
+            // what was there): start over, once.
+            std::error_code ec;
+            fs::remove(file, ec);
+            progress(0);
+            continue;
+        }
+        if (status != 200 && status != 206) return "The download was refused (" + std::to_string(status) + ").";
+        if (size > 0 && fileSize(file) != size) return kNoNet;  // cut short: "Continue" goes on from here
+        return {};
+    }
+    return kNoNet;
+}
+
+static bool getJson(const std::string& url, std::atomic<bool>& cancel, std::string& body) {
+    Http http;
+    http.cancel = &cancel;
+    HttpRequest r;
+    r.url = url;
+    r.headers = {"Accept: application/json"};
+    r.followRedirects = true;
+    r.timeoutSec = 30;
+    long status = 0;
+    std::string err;
+    return http.perform(r, status, body, err) && status == 200;
+}
+
+fs::path engineServer(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::exists(dir / "ok.txt", ec)) return {};
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().filename() == kEngineExe) return it->path();
+    return {};
+}
+
+std::string installEngine(const std::string& tag, const fs::path& scratch, const fs::path& into, bool nvidia, std::atomic<bool>& cancel,
+                          const std::function<void(uint64_t done, uint64_t total)>& progress) {
+    std::string url, sha, nightly, body, rtUrl, rtSha;
+    uint64_t size = 0, rtSize = 0;
+    bool found = false;
+    auto pick = [&] {
+        return nvidia ? pickNvidiaEngine(body, url, size, sha, rtUrl, rtSize, rtSha, nightly) : pickEngineAsset(body, url, size, sha, nightly);
+    };
+    // The pinned release; the newest one only if that's gone. A release can name another one
+    // that holds the files (nightly-tag.txt).
+    for (const std::string& rel : {std::string("/releases/tags/") + tag, std::string("/releases/latest")}) {
+        if (!getJson(gGh + "/repos/ggml-org/llama.cpp" + rel, cancel, body)) continue;
+        found = pick();
+        if (!found && !nightly.empty()) {
+            Http http;
+            http.cancel = &cancel;
+            HttpRequest r;
+            r.url = nightly;
+            r.followRedirects = true;
+            r.timeoutSec = 30;
+            long status = 0;
+            std::string named, err;
+            if (http.perform(r, status, named, err) && status == 200) {
+                std::string clean;
+                for (char c : named)
+                    if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') clean += c;
+                if (!clean.empty() && clean.size() < 40 && getJson(gGh + "/repos/ggml-org/llama.cpp/releases/tags/" + clean, cancel, body))
+                    found = pick();
+            }
+        }
+        if (found) break;
+    }
+    if (cancel) return "cancelled";
+    if (!found) return "Couldn't find the engine to download. Check your connection and try again.";
+    std::error_code ec;
+    fs::remove_all(into, ec);
+    fs::create_directories(into, ec);
+    progress(0, size + rtSize);
+    // One archive: downloaded (progress counted on from `before`), checked, unpacked into the folder.
+    auto getZip = [&](const std::string& from, uint64_t bytes, const std::string& sum, uint64_t before) -> std::string {
+        const fs::path zip = scratch / "engine.zip";
+        fs::remove(zip, ec);
+        const std::string why = fetchFile(from, zip, bytes, cancel, [&](uint64_t got) { progress(before + got, size + rtSize); });
+        if (!why.empty()) { fs::remove(zip, ec); return why; }
+        if (!sum.empty() && sha256Hex(zip, nullptr) != sum) {
+            fs::remove(zip, ec);
+            return "The engine didn't download correctly. Try again.";
+        }
+        Proc unzip;
+        int code = 1;
+        const bool ran = spawn(unzipTool(), unzipArgs(zip, into), scratch, scratch / "unzip.log", unzip);
+        const bool finished = ran && waitExit(unzip, 300000, code);
+        if (ran && !finished) endProc(unzip);
+        fs::remove(zip, ec);
+        fs::remove(scratch / "unzip.log", ec);
+        if (!finished || code != 0) return "Couldn't unpack the engine.";
+        return {};
+    };
+    std::string why = getZip(url, size, sha, 0);
+    if (why.empty() && nvidia) why = getZip(rtUrl, rtSize, rtSha, size);
+    if (!why.empty()) {
+        fs::remove_all(into, ec);
+        return why;
+    }
+    { std::ofstream ok(into / "ok.txt"); ok << tag << "\n"; }
+    if (engineServer(into).empty()) {
+        fs::remove_all(into, ec);
+        return "The engine download didn't have what was expected in it.";
+    }
+    return {};
+}
+
+std::string engineDevice(const fs::path& exe, const fs::path& scratch, const std::string& prefer, std::string& name, long& totalMb, long& freeMb) {
+    Proc lister;
+    int code = 1;
+    const fs::path listFile = scratch / "devices.log";
+    if (spawn(exe, {"--list-devices"}, exe.parent_path(), listFile, lister)) {
+        waitExit(lister, 20000, code);
+        endProc(lister);
+    }
+    std::string listing;
+    {
+        std::ifstream f(listFile, std::ios::binary);
+        char buf[4096];
+        while (f && listing.size() < (64u << 10)) {
+            f.read(buf, sizeof(buf));
+            listing.append(buf, size_t(f.gcount()));
+        }
+    }
+    std::string id;
+    int count = 0;
+    name.clear();
+    totalMb = freeMb = 0;
+    if (pickGpuDevice(listing, prefer, id, name, totalMb, freeMb, count)) return id;
+    // One device (or none listed): its memory is still read.
+    std::string only;
+    pickGpuDevice(listing + "\n  Other0: - (1 MiB, 1 MiB free)", prefer, only, name, totalMb, freeMb, count);
+    if (only == "Other0") { name.clear(); totalMb = freeMb = 0; }
+    return {};
+}
+
 struct LocalAi::Impl {
     fs::path dir;
     std::function<void(const std::string&)> log;
@@ -636,13 +842,7 @@ struct LocalAi::Impl {
     // The standard engine (Vulkan: any graphics card), and NVIDIA's own (CUDA), each in its own folder.
     fs::path engineDir(bool nvidia = false) const { return dir / (nvidia ? "engine-nvidia" : "engine"); }
 
-    fs::path engineExe(bool nvidia = false) const {
-        std::error_code ec;
-        if (!fs::exists(engineDir(nvidia) / "ok.txt", ec)) return {};
-        for (fs::recursive_directory_iterator it(engineDir(nvidia), ec), end; !ec && it != end; it.increment(ec))
-            if (it->is_regular_file(ec) && it->path().filename() == kEngineExe) return it->path();
-        return {};
-    }
+    fs::path engineExe(bool nvidia = false) const { return engineServer(engineDir(nvidia)); }
 
     LocalModelState* model(const std::string& id) {
         for (LocalModelState& m : st.models)
@@ -695,156 +895,20 @@ struct LocalAi::Impl {
 
     // ---- downloads
 
-    // Downloads `url` to `file` (going on from what's already there). `done` is kept up to date.
-    // "" when it's all there; otherwise why not ("cancelled" when stopped).
-    std::string fetchFile(const std::string& url, const fs::path& file, uint64_t size, std::atomic<bool>& cancel,
-                          const std::function<void(uint64_t)>& progress) {
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            uint64_t have = fileSize(file);
-            if (size > 0 && have == size) return {};
-            if (size > 0 && have > size) {  // not this file's beginning: start over
-                std::error_code ec;
-                fs::remove(file, ec);
-                have = 0;
-            }
-            std::ofstream out(file, std::ios::binary | std::ios::app);
-            if (!out) return "Couldn't write to " + file.filename().string() + ".";
-            std::atomic<bool> writeFailed{false};
-            uint64_t got = have;
-            const ByteSink sink = [&](const char* p, size_t n) {
-                out.write(p, std::streamsize(n));
-                if (!out) writeFailed = true;
-                got += n;
-                progress(got);
-            };
-            Http http;
-            http.cancel = &cancel;
-            http.stop = &writeFailed;
-            HttpRequest r;
-            r.url = url;
-            r.sink = &sink;
-            r.followRedirects = true;       // both GitHub and Hugging Face hand downloads to a file server
-            r.timeoutSec = 12 * 60 * 60;    // big files on slow connections
-            r.stallSec = 60;                // ...but not one that stopped moving
-            if (have > 0) r.headers.push_back("Range: bytes=" + std::to_string(have) + "-");
-            long status = 0;
-            std::string body, err;
-            const bool ok = http.perform(r, status, body, err);
-            out.close();
-            if (cancel) return "cancelled";
-            if (writeFailed) return kDiskFull;
-            if (!ok) return kNoNet;
-            if (status == 416 || (have > 0 && status == 200)) {
-                // It wouldn't go on from the middle (200 means it sent the whole file again, after
-                // what was there): start over, once.
-                std::error_code ec;
-                fs::remove(file, ec);
-                progress(0);
-                continue;
-            }
-            if (status != 200 && status != 206) return "The download was refused (" + std::to_string(status) + ").";
-            if (size > 0 && fileSize(file) != size) return kNoNet;  // cut short: "Continue" goes on from here
-            return {};
-        }
-        return kNoNet;
-    }
 
-    bool getJson(const std::string& url, std::atomic<bool>& cancel, std::string& body) {
-        Http http;
-        http.cancel = &cancel;
-        HttpRequest r;
-        r.url = url;
-        r.headers = {"Accept: application/json"};
-        r.followRedirects = true;
-        r.timeoutSec = 30;
-        long status = 0;
-        std::string err;
-        return http.perform(r, status, body, err) && status == 200;
-    }
-
-    // The engine, downloaded and unpacked. "" when it's there.
     // The engine, downloaded and unpacked. "" when it's there. `nvidia`: NVIDIA's own engine, which
     // is two downloads (the engine, and NVIDIA's libraries).
     std::string ensureEngine(std::atomic<bool>& cancel, bool nvidia = false) {
         std::lock_guard<std::mutex> lk(engineMx);
         if (!engineExe(nvidia).empty()) return {};
         setEngine(kEngineGetting, "Getting the engine");
-        std::string url, sha, nightly, body, rtUrl, rtSha;
-        uint64_t size = 0, rtSize = 0;
-        bool found = false;
-        auto pick = [&] {
-            return nvidia ? pickNvidiaEngine(body, url, size, sha, rtUrl, rtSize, rtSha, nightly) : pickEngineAsset(body, url, size, sha, nightly);
-        };
-        // The pinned release; the newest one only if that's gone. A release can name another one
-        // that holds the files (nightly-tag.txt).
-        for (const std::string& rel : {std::string("/releases/tags/") + kEngineTag, std::string("/releases/latest")}) {
-            if (!getJson(gGh + "/repos/ggml-org/llama.cpp" + rel, cancel, body)) continue;
-            found = pick();
-            if (!found && !nightly.empty()) {
-                Http http;
-                http.cancel = &cancel;
-                HttpRequest r;
-                r.url = nightly;
-                r.followRedirects = true;
-                r.timeoutSec = 30;
-                long status = 0;
-                std::string tag, err;
-                if (http.perform(r, status, tag, err) && status == 200) {
-                    std::string clean;
-                    for (char c : tag)
-                        if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') clean += c;
-                    if (!clean.empty() && clean.size() < 40 && getJson(gGh + "/repos/ggml-org/llama.cpp/releases/tags/" + clean, cancel, body))
-                        found = pick();
-                }
-            }
-            if (found) break;
-        }
-        if (cancel) return "cancelled";
-        if (!found) return "Couldn't find the engine to download. Check your connection and try again.";
-        std::error_code ec;
-        const fs::path into = engineDir(nvidia);
-        fs::remove_all(into, ec);
-        fs::create_directories(into, ec);
-        {
+        const std::string why = installEngine(kEngineTag, dir, engineDir(nvidia), nvidia, cancel, [&](uint64_t done, uint64_t total) {
             std::lock_guard<std::mutex> l2(mx);
-            st.engineTotal = size + rtSize;
-        }
-        // One archive: downloaded (progress counted on from `before`), checked, unpacked into the folder.
-        auto getZip = [&](const std::string& from, uint64_t bytes, const std::string& sum, uint64_t before) -> std::string {
-            const fs::path zip = dir / "engine.zip";
-            fs::remove(zip, ec);
-            const std::string why = fetchFile(from, zip, bytes, cancel, [&](uint64_t got) {
-                std::lock_guard<std::mutex> l2(mx);
-                st.engineDone = before + got;
-            });
-            if (!why.empty()) { fs::remove(zip, ec); return why; }
-            if (!sum.empty() && sha256Hex(zip, nullptr) != sum) {
-                fs::remove(zip, ec);
-                return "The engine didn't download correctly. Try again.";
-            }
-            Proc unzip;
-            int code = 1;
-            const bool ran = spawn(unzipTool(), unzipArgs(zip, into), dir, dir / "unzip.log", unzip);
-            const bool finished = ran && waitExit(unzip, 300000, code);
-            if (ran && !finished) endProc(unzip);
-            fs::remove(zip, ec);
-            fs::remove(dir / "unzip.log", ec);
-            if (!finished || code != 0) return "Couldn't unpack the engine.";
-            return {};
-        };
-        std::string why = getZip(url, size, sha, 0);
-        if (why.empty() && nvidia) why = getZip(rtUrl, rtSize, rtSha, size);
-        if (!why.empty()) {
-            fs::remove_all(into, ec);
-            return why;
-        }
-        { std::ofstream ok(into / "ok.txt"); ok << kEngineTag << "\n"; }
-        if (engineExe(nvidia).empty()) {
-            fs::remove_all(into, ec);
-            return "The engine download didn't have what was expected in it.";
-        }
-        log(nvidia ? "Local models: NVIDIA's engine is installed." : "Local models: the engine is installed.");
-        return {};
+            st.engineDone = done;
+            st.engineTotal = total;
+        });
+        if (why.empty()) log(nvidia ? "Local models: NVIDIA's engine is installed." : "Local models: the engine is installed.");
+        return why;
     }
 
     void doDownload(const std::string& id) {
@@ -1162,7 +1226,24 @@ struct LocalAi::Impl {
                     fs::rename(dir / "engine.log", dir / "engine-last.log", ec);
                 }
             }
-            for (const Try& t : tries) {
+            // `lean`: without the full attention cache. That cache makes lines quicker, but on a big model
+            // it is a lot of the card's memory (measured on Gemma 4 12B: 1.6 GB of 10). When the engine
+            // says, a second after starting, that the model won't fit whole with it, the engine is started
+            // again without it: the model then fits whole on more cards, and where it still doesn't, more
+            // of it goes on the card.
+            bool lean = false;
+            auto wontFitWhole = [&] {
+                std::ifstream f(dir / "engine.log", std::ios::binary);
+                std::string text;
+                char buf[4096];
+                while (f && text.size() < (64u << 10)) {
+                    f.read(buf, sizeof(buf));
+                    text.append(buf, size_t(f.gcount()));
+                }
+                return text.find("cannot meet free memory target") != std::string::npos;
+            };
+            for (size_t ti = 0; ti < tries.size(); ++ti) {
+                const Try& t = tries[ti];
                 if (t.plain && !wantPlain) continue;  // only after the same engine refused the newer options
                 wantPlain = false;
                 const int layers = t.layers;
@@ -1201,7 +1282,7 @@ struct LocalAi::Impl {
                     // The whole of what it has read stays in memory, not only the last 512 tokens of some
                     // layers: going back a little (a new line after the same instructions) is then quick.
                     // Measured on a graphics card: lines a quarter quicker, for 250 MB more of its memory.
-                    all.push_back("--swa-full");
+                    if (!lean) all.push_back("--swa-full");
                     if (layers > 0) {  // a log that says how many layers went on the card
                         all.push_back("-lv");
                         all.push_back("4");
@@ -1217,8 +1298,14 @@ struct LocalAi::Impl {
                 const std::string url = "http://127.0.0.1:" + std::to_string(port);
                 const Clock::time_point t0 = Clock::now();
                 Http http;
+                bool again = false;
                 while (!quit && Clock::now() - t0 < std::chrono::minutes(5)) {
                     if (!alive(proc)) break;
+                    // Said before the model itself is read, so starting again costs about a second.
+                    if (!lean && !t.plain && layers > 0 && Clock::now() - t0 < std::chrono::seconds(20) && wontFitWhole()) {
+                        again = true;
+                        break;
+                    }
                     {
                         std::lock_guard<std::mutex> lk(mx);
                         if (wantId != id || (wantGpu && !cardGaveUp) != gpu || std::find(removing.begin(), removing.end(), id) != removing.end()) changed = true;
@@ -1231,6 +1318,13 @@ struct LocalAi::Impl {
                     std::string body, err;
                     if (http.perform(r, status, body, err) && status == 200) { up = true; break; }
                     std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+                if (again) {
+                    endProc(proc);
+                    lean = true;
+                    log("Local models: the whole model doesn't fit in the card's free memory with the full attention cache. Loading it with the smaller one, which leaves more room for the model.");
+                    --ti;  // the same engine, once more
+                    continue;
                 }
                 if (up) {
                     // The first answer after loading is the slow one: the graphics card builds what it
