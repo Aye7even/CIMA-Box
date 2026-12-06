@@ -91,7 +91,9 @@ Status status() {
 
 void models(std::vector<Model>& out) {
     out.clear();
-    for (const auto& m : {std::pair<const char*, const char*>{"s2.1-pro", "S2.1 Pro (the newest, 83 languages)"}, {"s2-pro", "S2 Pro"},
+    for (const auto& m : {std::pair<const char*, const char*>{"s3-pro", "S3 Pro (the newest, 68 languages)"},
+                          {"s3-pro-free", "S3 Pro Free (the same model at no charge, within Fish Audio's fair-use limits)"},
+                          {"s2.1-pro", "S2.1 Pro (83 languages)"}, {"s2-pro", "S2 Pro"},
                           {"drama-3", "Drama 3 (acted lines; over three times the price)"}}) {
         Model x;
         x.id = m.first;
@@ -130,7 +132,10 @@ bool voices(Http& http, std::vector<Voice>& out, std::string& err) {
     return true;
 }
 
-double speakDollars(const std::string& modelId, size_t textBytes) { return double(textBytes) * (modelId == "drama-3" ? 50.0 : 15.0) / 1e6; }
+double speakDollars(const std::string& modelId, size_t textBytes) {
+    if (modelId == "s3-pro-free") return 0.0;
+    return double(textBytes) * (modelId == "drama-3" ? 50.0 : 15.0) / 1e6;
+}
 double hearDollars(double seconds) { return seconds * 0.36 / 3600.0; }
 
 bool speak(Http& http, int useFeature, const std::string& voiceId, const std::string& modelId, const VoiceSettings& vs, const std::string& text,
@@ -140,8 +145,10 @@ bool speak(Http& http, int useFeature, const std::string& voiceId, const std::st
     const bool made = want == 8000 || want == 16000 || want == 24000 || want == 32000 || want == 44100;
     const int rate = made ? want : 44100;
     std::string model = modelId;
-    if (model != "s2.1-pro" && model != "s2-pro" && model != "drama-3") model = "s2.1-pro";
-    json req = {{"text", text}, {"format", "pcm"}, {"sample_rate", rate}, {"latency", "normal"}, {"normalize", true}};
+    const bool s3 = model == "s3-pro" || model == "s3-pro-free";
+    if (!s3 && model != "s2.1-pro" && model != "s2-pro" && model != "drama-3") model = "s3-pro";
+    // (S3 Pro names its usual speed "balanced"; the models before it call theirs "normal".)
+    json req = {{"text", text}, {"format", "pcm"}, {"sample_rate", rate}, {"latency", s3 ? "balanced" : "normal"}, {"normalize", true}};
     if (!voiceId.empty()) req["reference_id"] = voiceId;
     if (std::fabs(vs.speed - 1.f) > 0.01f) req["prosody"] = {{"speed", std::max(0.5f, std::min(2.f, vs.speed))}, {"volume", 0}};
     // The language is only for how numbers and dates are read out; a code it has no rules for is skipped by it.

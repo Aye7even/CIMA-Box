@@ -1231,6 +1231,6 @@ std::string voiceSoundTag(const std::string& name) {
 }
 
 bool modelTakesTags(const std::string& modelId) {
-    if (modelId == "s2.1-pro" || modelId == "s2-pro" || modelId == "drama-3") return true;  // Fish Audio's: directions in [brackets]
+    if (modelId == "s3-pro" || modelId == "s3-pro-free" || modelId == "s2.1-pro" || modelId == "s2-pro" || modelId == "drama-3") return true;  // Fish Audio's: directions in [brackets]
     return modelId.find("eleven_v3") != std::string::npos || modelId.find("eleven_v4") != std::string::npos;
 }

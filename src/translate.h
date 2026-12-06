@@ -7,10 +7,11 @@
 #include "http.h"
 #include "usagecount.h"
 
-enum TranslateService { kMyMemory = 0, kDeepL = 1, kClaude = 2, kGemini = 3, kOpenAI = 4, kLocal = 5, kMicrosoft = 6 };
+enum TranslateService { kMyMemory = 0, kDeepL = 1, kClaude = 2, kGemini = 3, kOpenAI = 4, kLocal = 5, kMicrosoft = 6, kOtherAi = 7 };
 // kLocal: a model on this PC (localai.h). kMicrosoft: Microsoft Translator (Azure), with your own key.
+// kOtherAi: any AI service with an OpenAI-style address (DeepSeek, Qwen, GLM, Kimi...), with your own key.
 // Claude, Gemini or OpenAI: the services that word things like a person (styles, dialects, slang).
-inline bool isAiService(int s) { return s == kClaude || s == kGemini || s == kOpenAI || s == kLocal; }
+inline bool isAiService(int s) { return s == kClaude || s == kGemini || s == kOpenAI || s == kLocal || s == kOtherAi; }
 inline bool isOnlineAi(int s) { return s == kClaude || s == kGemini || s == kOpenAI; }  // can also read pictures
 // How the AI services word things on My voice. (Listen always translates faithfully.)
 // kLevelCustom: the person describes it in their own words (TranslateSetup::customStyle).
@@ -50,6 +51,7 @@ struct TranslateSetup {
     // A model on this PC (kLocal): where it answers and the key it wants, while it's loaded
     // (empty otherwise; then localNote says why: "Loading the model", "Download a model first"...).
     std::string localUrl, localKey, localModel, localNote;
+    std::string otherUrl, otherKey, otherModel;  // kOtherAi: the address it answers at, its key, the model to ask
     bool aiBackup = true;         // another AI with a key steps in on lines this one misses
     // A line the online AI declines goes to the model on this PC first (when one is loaded), before
     // DeepL, Microsoft or Free: it still words it like a person would.
@@ -116,6 +118,11 @@ const Language* findLanguage(const std::string& code);
 // Tries a key with the smallest possible request. msg says what happened, in plain words.
 // service: kDeepL, kClaude, kGemini or kOpenAI. Blocks for up to ~20 s, so run it off the UI thread.
 bool checkServiceKey(int service, const std::string& key, std::string& msg);
+
+// kOtherAi: the models a key can use at an address (not every service lists them), and one tiny request to
+// see that address, key and model work together. Both block for up to ~20 s, so run them off the UI thread.
+bool otherAiModels(const std::string& url, const std::string& key, std::vector<std::string>& ids, std::string& msg);
+bool checkOtherAi(const std::string& url, const std::string& key, const std::string& model, std::string& msg);
 
 // DeepL's server for this key (free keys end in ":fx").
 std::string deeplHost(const std::string& key);

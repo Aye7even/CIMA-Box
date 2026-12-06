@@ -6,6 +6,23 @@ history, and the "What's new" window after an update) and becomes each GitHub re
 To release a version, add a section for it at the top: `## 2.7.0`, then one line per change
 starting with `- `. Write them for the people using the app: short, and only what they'd notice.
 
+## 3.2.1
+- New: more AI translation services, for where Claude, Gemini and OpenAI can't be reached, such as mainland China: DeepSeek, Qwen, GLM, Kimi and SiliconFlow. Pick one and paste its key, like the others. GLM has free models. In the translation service list, Settings > Accounts and the setup.
+- New: "Chatbox only, no voice". What you say is translated and shown above your avatar in VRChat, while people hear your own voice. Nothing is spent on speaking. A tile on Home, and My voice > Where it goes.
+- New: Listen switches itself off when you're away, so it doesn't use credits with nobody there. After an hour with no key, mouse, headset movement or talking from you, a warning shows in the captions, and a minute later Listen is off. Pick another time, or Off, in Settings > Accounts > Spending limit.
+- New: a limit for Listen alone, in minutes of sound sent per session (Spending limit).
+- New, optional: "Tell them apart on this PC" (Listen > Captions). With "Captions while they talk" on, each phrase is sent to ElevenLabs once instead of twice. Needs a hearing model and "Speaker labels" from the Local Voice page.
+- New: a hotkey that turns Listen on and off (Listen > Source, or Settings > Hotkeys).
+- New, Fish Audio: S3 Pro, their newest voice model, and S3 Pro Free.
+- Usage: a line chart shows each service day by day, and "Choose services" picks which services the page shows.
+- My voice, Listen and Settings show one group of settings at a time, picked from tabs at the top. "Find a setting" opens the right tab by itself.
+- Mini window: a Listen switch, and the newest caption is at the bottom.
+- Home: a tile that can't do anything right now says why, instead of going missing. Tiles that are on stand out more.
+- The setup and the Usage page show each provider's own logo.
+- Fixed: short replies went missing in Listen with "Skip speech in my language" on.
+- Fixed: translations keep the gender of the people you talk about. A girlfriend stays a girlfriend.
+- Fixed: "Show what my translated line means" says so when the check couldn't be done, instead of showing nothing.
+
 ## 3.2.0
 - Cheaper with ElevenLabs and Fish Audio, with nothing taken away: the quiet at the end of each phrase is no longer sent and paid for, a phrase of yours with no voice in it isn't sent, a slow answer no longer sends a second paid copy, and when live captions fall back to the regular way each part of a phrase is heard once, not over and over.
 - The spending warning now fits your plan: it comes at half of what the plan had left when the session began, even when your own limit is higher. When ElevenLabs has no credits left, talking and listening switch off with a clear notice.

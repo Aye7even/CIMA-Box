@@ -450,7 +450,7 @@ struct VrOverlay::Impl {
                 destroyDashboard();
                 {
                     std::lock_guard<std::mutex> lk(mtx);
-                    st.visible = false;
+                    st.visible = st.worn = false;
                     st.status = "Connected to SteamVR";
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -546,6 +546,7 @@ struct VrOverlay::Impl {
             if (fade <= 0.f && overlayShown) { vr::VROverlay()->HideOverlay(handle); overlayShown = false; }
             {
                 std::lock_guard<std::mutex> lk(mtx);
+                st.worn = vr::VRSystem() && vr::VRSystem()->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd) == vr::k_EDeviceActivityLevel_UserInteraction;
                 st.visible = overlayShown;
                 st.status = !placeProblem.empty() ? placeProblem
                             : overlayShown        ? "Showing in SteamVR"

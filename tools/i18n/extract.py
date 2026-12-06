@@ -108,13 +108,21 @@ for f in ['vroverlay.cpp','listen.cpp']:
 t=open(src+'updater.cpp').read()
 for m in re.finditer(r'\{kUpdate\w+, ("[^"]*")\}', t): found.append(m.group(1)[1:-1])
 for m in re.finditer(r'run\(kUpdate\w+, ("[^"]*")', t): found.append(m.group(1)[1:-1])
+# Other AI: what each provider is, and what its key check found (shown through note() and T())
+found += ['Other AI', "Has free models, such as glm-4.7-flash. Its newer ones are paid.", "Paid, at a low price. deepseek-flash is its quick model.",
+          "Paid, at a low price. qwen3.8-flash is its quick model.", "Models from many makers under one key.",
+          "Paid. Its current models think before they answer, so a line can take longer than the time limit.",
+          "The address has to start with https://", "Couldn't reach that address. Check it, and your internet connection.",
+          "This service doesn't list its models. Type the model's name as its own site writes it.", "Pick a model from the list.",
+          "Pick or type a model first.", "The key is right, but the account has no credit.",
+          "The key was accepted, but that model isn't at this address. Check its name."]
 def keep(s):
     if not s.strip() or s.startswith('##'): return False
     if re.fullmatch(r'[%0-9.a-z ]*%[0-9.]*[a-z]', s) and ' ' not in s.strip(): return False
     if s in ('%s','%.2f','%.0f','%d','%.0f dB','%d ms','%.1fx','%.2f s','%s%s %.2f s',', ','.'): return False
     if s.endswith('.exe') or s.endswith('.dll'): return False
     return True
-drop={'Google Gemini','meaning','mic','out','check','share','stop','sound','CABLE Input (VB-Audio ...)','CABLE Output (VB-Audio ...)','chatbox','emotion','listen','vr','#','Ctrl F','CIMA Box','CABLE Input','CABLE Output','ElevenLabs','textvoice','listensource','vrplace','vrlook','setapp','setkeys','setkeys2','input','output','fxtalk','fxhear','fxmore','langs','try','keys','captions','overlay','phrases','words','learn','history','profiles','cancel','answer','swear','best','screen','ear','live','mine','around','deeplwords','lookpreset','SteamVR: ','Waiting for ',' to start.',
+drop={'useday','chatonly','setyou','setlook','setspend','setupdates','setabout','Google Gemini','meaning','mic','out','check','share','stop','sound','CABLE Input (VB-Audio ...)','CABLE Output (VB-Audio ...)','chatbox','emotion','listen','vr','#','Ctrl F','CIMA Box','CABLE Input','CABLE Output','ElevenLabs','textvoice','listensource','vrplace','vrlook','setapp','setkeys','setkeys2','input','output','fxtalk','fxhear','fxmore','langs','try','keys','captions','overlay','phrases','words','learn','history','profiles','cancel','answer','swear','best','screen','ear','live','mine','around','deeplwords','lookpreset','SteamVR: ','Waiting for ',' to start.',
       'Listening to ','Listening to everything playing on ','settings-folder','documents','program','%.1f s','%.2f m','%+.2f m','%.0f%%','%d s','%.0f MB'}
 # the translation service dropdown: what each service is (the names are brands, apart from these)
 _i=_ui.index('static const Choice kChoices[] = {'); _blk=_ui[_i:_ui.index('};', _i)]

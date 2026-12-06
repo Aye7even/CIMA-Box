@@ -66,6 +66,7 @@ struct Settings {
     std::string apiKey;
     int page = kPageHome;
     std::vector<std::string> homeTiles;
+    std::vector<std::string> usageWatch;  // the services the Usage page shows (empty: the ones set up or used)
     std::vector<std::string> recentTargets;  // languages you had people hear, newest first (SteamVR menu)  // the quick toggles on Home, in order (empty = the usual ones)
     int engine = kVoiceChanger;
     std::string voiceId;
@@ -83,6 +84,7 @@ struct Settings {
     float matchAmount = 0.8f;
     bool passthrough = false;          // voice changer off: send your own mic to the output instead
     bool chatbox = false;              // My voice and Text: show what you say in VRChat's chatbox
+    bool chatOnly = false;             // ...and only there: what you say isn't spoken by the voice, your own goes out (not in Changer)
     bool textTranslate = true;         // Text page: translate what you type (else read it as typed)
     bool textSpeak = true;
     bool setupDone = false;            // went through (or skipped) the setup walkthrough
@@ -94,6 +96,8 @@ struct Settings {
     float spendFish = 1.0f;            // Fish Audio, US$ at its list prices
     int spendDeepl = 100000;           // DeepL, letters sent
     int spendMicrosoft = 200000;       // Microsoft, letters sent
+    int listenCapMinutes = 0;          // Listen switches off after this much sound sent in a session (0 = no limit)
+    int stillMinutes = 60;             // Listen switches off after this long with no sign of you (0 = never)
     bool spendStop = false;            // also switch off talking and listening when reached             // Text page: say it with the voice (else only the chatbox and the feed)
     int chatboxShow = 0;               // ChatboxShow
     std::string chatboxFormat = "{spoken}\n({said})";  // kShowCustom: the person's own layout
@@ -107,6 +111,15 @@ struct Settings {
     std::string claudeModel = "claude-haiku-5-5";
     std::string geminiModel = "gemini-3.5-flash-lite";
     std::string openaiModel = "gpt-6-luna";
+    // Translation service kOtherAi (DeepSeek, GLM, Qwen...): which one ("custom" = an address of your own), where it
+    // answers, the model to ask, and the key you gave each one.
+    std::string otherProvider, otherUrl, otherModel;
+    std::map<std::string, std::string> otherKeys;
+    const std::string& otherKey() const {
+        static const std::string none;
+        const auto it = otherKeys.find(otherProvider);
+        return it == otherKeys.end() ? none : it->second;
+    }
     int speechLevel = kLevelCasual;    // SpeechLevel: how the AI words what you say
     std::string customStyle;           // kLevelCustom: how to sound, in the person's own words
     std::string persona;               // optional: "a guy in his 20s from Seoul"
@@ -149,7 +162,7 @@ struct Settings {
     // Fish Audio (fish.h): its key, and the voice and model picked while it was the mode. The voice and model
     // in use (voiceId, ttsModel) are always the current mode's; the other one's are kept here meanwhile.
     std::string betaKey;  // beta access (updater.h): a key for the private beta releases, "" = none
-    std::string fishKey, fishVoiceId, fishModel = "s2.1-pro";
+    std::string fishKey, fishVoiceId, fishModel = "s3-pro";
     std::vector<std::pair<std::string, std::string>> fishVoices;  // Fish Audio voices added by their ID: the ID, and the name given to it
     std::string elevenVoiceId, elevenTtsModel;
     int runMode = kModeEleven;         // RunMode: ElevenLabs, or everything on this PC (hear.h, speak.h)
@@ -218,6 +231,7 @@ struct ScreenShot {
 
 // The "how do I get this key?" guides, and their pictures (in this order in guide_data.h).
 enum KeyGuide { kGuideEleven = 0, kGuideDeepL, kGuideGemini, kGuideClaude, kGuideOpenAI, kGuideCount };
+constexpr int kSetupOther = 101;  // setupAi: another AI service, by its address (DeepSeek, Qwen...)
 constexpr int kSetupLocal = 100;  // setupAi: no key, a model on this PC instead
 enum GuidePicture {
     kPicEleven1 = 0, kPicEleven2, kPicEleven3, kPicDeepL, kPicGemini, kPicClaude,
@@ -225,6 +239,12 @@ enum GuidePicture {
     kPicAppSwitch, kPicAppLocal,  // pictures of CIMA Box itself, for the setup
     kPicCount
 };
+// The providers' own logos, built in (provider_logos.h; the order there is this one).
+enum ProviderLogo { kLogoEleven = 0, kLogoFish, kLogoClaude, kLogoGemini, kLogoOpenAI, kLogoDeepL, kLogoMicrosoft, kLogoDeepSeek,
+                    kLogoGlm, kLogoQwen, kLogoSiliconFlow, kLogoKimi, kProviderLogoCount };
+// As textures: [logo][0] for the setup's cards, [1] a small one for lists. 0 = not there. Filled once at start.
+extern uint64_t gProviderLogoTex[kProviderLogoCount][2];
+
 struct GuidePic {
     uint64_t texture = 0;
     int width = 0, height = 0;
@@ -273,6 +293,7 @@ struct UiModel {
     std::vector<std::string> inputDevices, outputDevices;
     std::string catalogMsg, lastError, heardText, sentText;
     std::string meaningText;  // what sentText says, back in your language (empty until the check answers)
+    std::string meaningProblem;  // why that check gave nothing, when it failed
     std::string delivery;              // how the last phrase sounded, when emotion is on
     std::string qualityNote;
     std::string translateVia;          // which service translated the last phrase           // set when the plan refused a quality and a lower one is used

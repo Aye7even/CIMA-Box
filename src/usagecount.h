@@ -10,7 +10,7 @@
 #include <vector>
 
 // The services on the Usage page.
-enum UseService { kUseEleven = 0, kUseClaude, kUseGemini, kUseOpenAI, kUseDeepL, kUseMicrosoft, kUseLocal, kUseFish, kUseServices };
+enum UseService { kUseEleven = 0, kUseClaude, kUseGemini, kUseOpenAI, kUseDeepL, kUseMicrosoft, kUseLocal, kUseFish, kUseOtherAi, kUseServices };
 
 // What a request was for.
 enum UseFeature {
@@ -49,6 +49,8 @@ struct UseTotals {
 UseTotals useSession();
 // The last `days` days including today (by this PC's calendar), from the saved days and this session.
 UseTotals useDays(int days);
+// One service day by day: the last `days` days, oldest first and today last.
+std::vector<UseAmount> useEachDay(int service, int days);
 
 // The last requests to a service in this session, newest first (at most 40 kept).
 struct UseRecent {

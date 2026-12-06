@@ -51,6 +51,7 @@ struct VrState {
     std::string status;   // "Showing in SteamVR", "Waiting for SteamVR to start", ...
     bool connected = false;
     bool visible = false;
+    bool worn = false;    // the headset is on someone's head and moving (SteamVR's own measure)
     // The push-to-talk button
     int recoveries = 0;   // times the caption panel was rebuilt or SteamVR reconnected because it stopped updating
     std::string button;   // "Not picked yet", "Ready", ... (empty when it isn't used)

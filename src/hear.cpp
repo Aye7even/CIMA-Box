@@ -398,6 +398,33 @@ struct Hear::Impl {
         return sd != nullptr;
     }
 
+    // Where the voice changes in a phrase: who talked from when to when. Empty when it is one voice, or
+    // too short to split. useMtx held, loadApart() done.
+    std::vector<HearTurn> voiceSpans(const std::vector<float>& samples) {
+        const SherpaOnnxOfflineSpeakerDiarizationResult* r = api.apart(sd, samples.data(), int32_t(samples.size()));
+        const int n = r ? api.apartCount(r) : 0;
+        const SherpaOnnxOfflineSpeakerDiarizationSegment* segs = n > 0 ? api.apartSorted(r) : nullptr;
+        // The library's pieces, with one person's pieces in a row joined. Speakers are numbered in the order
+        // they first speak, so the first voice is 0.
+        std::vector<HearTurn> spans;
+        std::vector<int> order;
+        for (int i = 0; segs && i < n; ++i) {
+            if (std::find(order.begin(), order.end(), segs[i].speaker) == order.end()) order.push_back(segs[i].speaker);
+            const int who = int(std::find(order.begin(), order.end(), segs[i].speaker) - order.begin());
+            if (!spans.empty() && spans.back().speaker == who) spans.back().end = segs[i].end;
+            else spans.push_back({who, segs[i].start, segs[i].end, std::string()});
+        }
+        if (segs) api.destroySegments(segs);
+        if (r) api.destroyApartResult(r);
+        // Short pieces are heard badly, and in real rooms one person's quick phrase gets split in two by mistake
+        // (a 0.9 second phrase came back as two turns). So a phrase is only split when it's long enough to hold
+        // two people and every part is at least a second; otherwise it's one voice.
+        bool split = spans.size() > 1 && samples.size() >= size_t(16000 * 2.5);
+        for (const HearTurn& sp : spans) split = split && sp.end - sp.start >= 1.0f;
+        if (!split) spans.clear();
+        return spans;
+    }
+
     // useMtx held, loaded. `samples`: 16 kHz, -1..1.
     bool hear(const float* samples, size_t n, const std::string& languageCode, std::string& text, std::string& detected, std::string& err) {
         if (wctx) return hearCard(samples, n, languageCode, text, detected, err);
@@ -586,6 +613,22 @@ void Hear::forgetKept() {
     p_->kept = 0;
 }
 
+bool Hear::canSplitVoices() const {
+    std::lock_guard<std::mutex> lk(p_->mtx);
+    const int want = model.load() == kHearMany ? kHearMany : kHearFast;
+    return p_->stage[kHearApart] == kHearInstalled && p_->stage[want] == kHearInstalled && !p_->loadFailed;
+}
+
+bool Hear::speakers(const std::vector<int16_t>& pcm, std::vector<HearTurn>& spans) {
+    spans.clear();
+    std::vector<float> samples(pcm.size());
+    for (size_t i = 0; i < pcm.size(); ++i) samples[i] = float(pcm[i]) / 32768.f;
+    std::lock_guard<std::mutex> use(p_->useMtx);
+    if (!p_->load() || !p_->loadApart()) return false;
+    spans = p_->voiceSpans(samples);
+    return true;
+}
+
 bool Hear::canTellApart() const {
     if (!ready()) return false;
     std::lock_guard<std::mutex> lk(p_->mtx);
@@ -601,38 +644,18 @@ bool Hear::transcribeTurns(const std::vector<int16_t>& pcm, const std::string& l
     std::lock_guard<std::mutex> use(p_->useMtx);
     if (!p_->load() || !p_->loadApart()) return false;
     const auto t0 = std::chrono::steady_clock::now();
-    const SherpaOnnxOfflineSpeakerDiarizationResult* r = p_->api.apart(p_->sd, samples.data(), int32_t(samples.size()));
-    const int n = r ? p_->api.apartCount(r) : 0;
-    const SherpaOnnxOfflineSpeakerDiarizationSegment* segs = n > 0 ? p_->api.apartSorted(r) : nullptr;
-    // Where the voice changes: the library's pieces, with one person's pieces in a row joined. Speakers are
-    // numbered in the order they first speak, so the first voice is 0.
-    struct Span { int who; float start, end; };
-    std::vector<Span> spans;
-    std::vector<int> order;
-    for (int i = 0; segs && i < n; ++i) {
-        if (std::find(order.begin(), order.end(), segs[i].speaker) == order.end()) order.push_back(segs[i].speaker);
-        const int who = int(std::find(order.begin(), order.end(), segs[i].speaker) - order.begin());
-        if (!spans.empty() && spans.back().who == who) spans.back().end = segs[i].end;
-        else spans.push_back({who, segs[i].start, segs[i].end});
-    }
-    // Short pieces are heard badly, and in real rooms one person's quick phrase gets split in two by mistake
-    // (a 0.9 second phrase came back as two turns). So a phrase is only split when it's long enough to hold
-    // two people and every part is at least a second; otherwise it's heard whole, as one voice.
-    bool split = spans.size() > 1 && samples.size() >= size_t(16000 * 2.5);
-    for (const Span& sp : spans) split = split && sp.end - sp.start >= 1.0f;
-    for (size_t i = 0; split && i < spans.size(); ++i) {
+    const std::vector<HearTurn> spans = p_->voiceSpans(samples);
+    for (size_t i = 0; i < spans.size(); ++i) {
         // A little of the sound on each side, so a word cut at the boundary is still heard.
         const size_t from = size_t(std::max(0.f, spans[i].start - 0.15f) * 16000.f);
         const size_t to = std::min(samples.size(), size_t((spans[i].end + 0.15f) * 16000.f));
         std::string text, lang;
         if (to <= from || !p_->hear(samples.data() + from, to - from, languageCode, text, lang, err) || text.empty()) continue;
         if (!lang.empty()) detected = lang;
-        if (!turns.empty() && turns.back().speaker == spans[i].who) turns.back().text += " " + text;  // the same person going on
-        else turns.push_back({spans[i].who, spans[i].start, spans[i].end, text});
+        if (!turns.empty() && turns.back().speaker == spans[i].speaker) turns.back().text += " " + text;  // the same person going on
+        else turns.push_back({spans[i].speaker, spans[i].start, spans[i].end, text});
         turns.back().end = spans[i].end;
     }
-    if (segs) p_->api.destroySegments(segs);
-    if (r) p_->api.destroyApartResult(r);
     if (turns.empty()) {  // no voice found to split: heard as one
         std::string text;
         if (!p_->hear(samples.data(), samples.size(), languageCode, text, detected, err)) return false;

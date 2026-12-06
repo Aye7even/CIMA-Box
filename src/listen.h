@@ -34,6 +34,7 @@ struct ListenSettings {
     int pace = kPaceBalanced;
     int focus = kFocusAll;
     bool tellApart = true;           // label different speakers inside one caption
+    bool apartHere = false;          // ...worked out on this PC when the words were streamed, instead of a second upload
     int hearWith = 0;                // who writes the captions: 0 the service in use, 1 ElevenLabs, 2 Fish Audio, 3 this PC
     bool showOriginal = true;
     bool onlyOtherLanguages = false; // hide speech that is already in toLang

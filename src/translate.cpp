@@ -675,6 +675,7 @@ std::string liveKey(const TranslateSetup& st) {
     return st.service == kClaude   ? "claude:" + st.claudeModel
            : st.service == kGemini ? "gemini:" + st.geminiModel
            : st.service == kLocal  ? "local:" + st.localModel
+           : st.service == kOtherAi ? "other:" + st.otherModel
                                    : "openai:" + st.openaiModel;
 }
 bool liveWanted(const TranslateSetup& st) {
@@ -1366,7 +1367,15 @@ std::string Translator::aiInstructions(const TranslateSetup& st, const Language*
             genders = std::string("\nThe person speaking sounds like a ") + (st.speaker == kGenderMan ? "man" : "woman") +
                       " (a guess from their voice, it may be wrong). Where " + target +
                       " needs the speaker's gender (words about themselves), use that.";
+        genders += std::string("\nPeople they talk about keep the gender the speaker gave them: a girlfriend stays a girlfriend, a "
+                               "\"she\" stays a \"she\". When ") + source + " has one word for both (like Indonesian \"pacar\" "
+                   "or \"dia\", Thai \"\xE0\xB9\x81\xE0\xB8\x9F\xE0\xB8\x99\", Turkish \"o\"), take the gender from the "
+                   "earlier lines when they show it; when nothing shows it, use a word that fits both (\"partner\", \"they\") "
+                   "and never guess. The speaker's own voice or gender says nothing about the people they mention.";
     } else {
+        genders += "- People they talk about keep the gender they gave them: a girlfriend stays a girlfriend, a \"she\" stays "
+                   "a \"she\", whatever the speaker's or the listener's own gender is. When their line doesn't say it, use the "
+                   "wording that fits both where the language has one, and never make one up.\n";
         if (st.speaker == kGenderMan || st.speaker == kGenderWoman) {
             const bool woman = st.speaker == kGenderWoman;
             const SelfForms* forms = selfForms(to.code);
@@ -1759,6 +1768,7 @@ std::map<std::string, int> gLearned;
 
 std::string modelKey(const TranslateSetup& st) {
     if (st.service == kLocal) return "local:" + st.localModel;
+    if (st.service == kOtherAi) return "other:" + st.otherUrl + "|" + st.otherModel;
     return st.service == kClaude   ? "claude:" + (st.claudeModel.empty() ? std::string("claude-haiku-5-5") : st.claudeModel)
            : st.service == kGemini ? "gemini:" + (st.geminiModel.empty() ? std::string("gemini-3.5-flash-lite") : st.geminiModel)
                                    : "openai:" + (st.openaiModel.empty() ? std::string("gpt-6-luna") : st.openaiModel);
@@ -1772,6 +1782,112 @@ void learn(const std::string& key, int level) {
     std::lock_guard<std::mutex> lk(gLearnMx);
     int& x = gLearned[key];
     x = std::max(x, level);
+}
+
+// "Other AI": where the service takes requests, from the address the user gave ("" when it isn't one
+// a key may be sent to). The key goes there, so only over an encrypted connection, or to this PC itself.
+std::string otherAiBase(std::string url) {
+    while (!url.empty() && (url.back() == '/' || std::isspace(static_cast<unsigned char>(url.back())))) url.pop_back();
+    while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) url.erase(url.begin());
+    const std::string tail = "/chat/completions";
+    if (url.size() > tail.size() && url.compare(url.size() - tail.size(), tail.size(), tail) == 0) url.resize(url.size() - tail.size());
+    const auto startsWithHost = [&](const std::string& start) {
+        return url.rfind(start, 0) == 0 && (url.size() == start.size() || url[start.size()] == ':' || url[start.size()] == '/');
+    };
+    const bool safe = (url.rfind("https://", 0) == 0 && url.size() > 8) || startsWithHost("http://localhost") || startsWithHost("http://127.0.0.1");
+    return safe ? url : std::string();
+}
+
+// How a model at an address wants to be asked, found out on its first line: 0 with thinking switched off,
+// 1 without that setting, 2 also with the newer name for the answer's length.
+std::mutex gOtherShapeMx;
+std::map<std::string, int> gOtherShape;
+
+json otherAiRequest(const std::string& model, const json& messages, int maxTokens, int shape) {
+    json req = {{"model", model}, {"messages", messages}, {"temperature", 0.3}, {"stream", false}};
+    req[shape >= 2 ? "max_completion_tokens" : "max_tokens"] = maxTokens;
+    if (shape == 0) {  // the line, not a think-through first: these models think by default, and a line can't wait for it
+        req["thinking"] = {{"type", "disabled"}};  // DeepSeek, GLM, Kimi
+        req["enable_thinking"] = false;            // Qwen
+    }
+    return req;
+}
+
+// One chat request in the format most AI services share (DeepSeek, Qwen, GLM, Kimi...), in whichever of the
+// three shapes this model takes. `body` is the answer as it came.
+bool otherAiPost(Http& http, const std::string& base, const std::string& key, const std::string& model, const json& messages,
+                 int maxTokens, int timeoutMs, long& status, std::string& body, std::string& err) {
+    const std::string shapeKey = base + "|" + model;
+    int shape = 0;
+    {
+        std::lock_guard<std::mutex> lk(gOtherShapeMx);
+        const auto it = gOtherShape.find(shapeKey);
+        if (it != gOtherShape.end()) shape = it->second;
+    }
+    const auto began = std::chrono::steady_clock::now();
+    for (;; ++shape) {
+        const std::string payload = otherAiRequest(model, messages, maxTokens, shape).dump();
+        HttpRequest r;
+        r.url = base + "/chat/completions";
+        r.headers = {"Authorization: Bearer " + key, "Content-Type: application/json"};
+        r.body = &payload;
+        r.timeoutMs = std::max(300, timeoutMs - msFrom(began));
+        status = 0;
+        body.clear();
+        if (!http.perform(r, status, body, err)) return false;
+        if ((status != 400 && status != 422) || shape >= 2) break;  // a setting it doesn't know: asked again without it
+    }
+    if (status == 200) {
+        std::lock_guard<std::mutex> lk(gOtherShapeMx);
+        gOtherShape[shapeKey] = shape;
+    }
+    return true;
+}
+
+std::string otherAiText(const json& j) {
+    if (j.is_object() && j.contains("choices") && j["choices"].is_array() && !j["choices"].empty() && j["choices"][0].is_object() &&
+        j["choices"][0].contains("message") && j["choices"][0]["message"].is_object() &&
+        j["choices"][0]["message"].contains("content") && j["choices"][0]["message"]["content"].is_string())
+        return j["choices"][0]["message"]["content"].get<std::string>();
+    return std::string();
+}
+
+// What a refusal means, in plain words.
+std::string otherAiProblem(long status, const json& j, const std::string& model, int& why) {
+    why = status == 401 || status == 403 || status == 402 || status == 404 ? kFailDead
+          : status == 429                                                  ? kFailLimited
+          : status >= 500                                                  ? kFailBusy
+                                                                           : kFailOther;
+    if (status == 401 || status == 403) return "Other AI: the key was refused";
+    if (status == 402) return "Other AI: no credit left on the account";
+    if (status == 404) return "Other AI: the model \"" + model + "\" isn't at that address";
+    return httpProblem("Other AI", status, errorMessage(j));
+}
+
+bool otherAi(Http& http, const TranslateSetup& st, const std::string& instructions, const std::string& source,
+             const std::string& text, int timeoutMs, std::string& out, std::string& err, int& why) {
+    why = kFailDead;
+    if (st.otherUrl.empty() || st.otherKey.empty() || st.otherModel.empty()) { err = "Other AI needs its address, key and model"; return false; }
+    const std::string base = otherAiBase(st.otherUrl);
+    if (base.empty()) { err = "Other AI: the address has to start with https://"; return false; }
+    why = kFailOther;
+    long status = 0;
+    std::string body;
+    const json messages = json::array({{{"role", "system"}, {"content", instructions}}, {{"role", "user"}, {"content", text}}});
+    if (!otherAiPost(http, base, st.otherKey, st.otherModel, messages, 2048, timeoutMs, status, body, err)) return false;
+    const json j = json::parse(body, nullptr, false);
+    if (status != 200) {
+        err = otherAiProblem(status, j, st.otherModel, why);
+        return false;
+    }
+    const std::string text2 = otherAiText(j);
+    tlRaw = text2;
+    if (!extractAnswer(text2, source, out, st.multiLines)) {
+        why = kFailRejected;
+        err = trimText(text2).empty() ? "Other AI gave an empty answer" : "Other AI explained instead of translating";
+        return false;
+    }
+    return true;
 }
 
 // One request to the chosen AI service, on connection `h`.
@@ -2006,15 +2122,16 @@ bool aiCall(Http& h, const TranslateSetup& st, const std::string& instructions, 
         level = noEffort ? 1 : 0;
     } else if (st.service == kGemini) {
         ok = gemini(h, st, instructions, source, text, ms, out, err, why, level);
-    } else if (st.service == kLocal) {
+    } else if (st.service == kLocal || st.service == kOtherAi) {
         const auto began = std::chrono::steady_clock::now();
-        ok = localModel(h, st, instructions, source, text, ms, out, err, why);
-        if (ok) {  // for the Usage page: lines and the time they took (free)
+        ok = st.service == kLocal ? localModel(h, st, instructions, source, text, ms, out, err, why)
+                                  : otherAi(h, st, instructions, source, text, ms, out, err, why);
+        if (ok) {  // for the Usage page: lines and the time they took
             UseAmount a;
             a.requests = 1;
             a.letters = (long long)text.size();
             a.workMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
-            countUse(kUseLocal, st.purpose, a);
+            countUse(st.service == kLocal ? kUseLocal : kUseOtherAi, st.purpose, a);
         }
     } else {
         ok = openai(h, st, instructions, source, text, ms, out, err, why, level);
@@ -2064,7 +2181,7 @@ void markAlive(const std::string& k) {
 // pasted again) starts fresh. Only the key's last characters, and only in memory.
 std::string healthKey(const TranslateSetup& st) {
     if (st.service == kLocal) return modelKey(st);
-    const std::string& k = st.service == kClaude ? st.claudeKey : st.service == kGemini ? st.geminiKey : st.openaiKey;
+    const std::string& k = st.service == kClaude ? st.claudeKey : st.service == kGemini ? st.geminiKey : st.service == kOtherAi ? st.otherKey : st.openaiKey;
     return modelKey(st) + "|" + (k.size() > 8 ? k.substr(k.size() - 8) : k);
 }
 
@@ -2332,7 +2449,7 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
     };
 
     if (isAiService(st.service)) {
-        const char* name = st.service == kClaude ? "Claude" : st.service == kGemini ? "Gemini" : st.service == kLocal ? "Local" : "OpenAI";
+        const char* name = st.service == kClaude ? "Claude" : st.service == kGemini ? "Gemini" : st.service == kLocal ? "Local" : st.service == kOtherAi ? "Other AI" : "OpenAI";
         // Several lines in one request (translateLines): only an AI can answer that. When it can't,
         // this returns false and translateLines does each line on its own, with every backup.
         const bool multi = st.multiLines > 0;
@@ -2390,11 +2507,13 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
             if (!st.aiBackup) return -1;
             // The online ones with a key, then a model loaded on this PC (it's there when Local is
             // the service of another part of the app, or was until a moment ago).
-            for (int svc : {kClaude, kGemini, kOpenAI, kLocal}) {
+            for (int svc : {kClaude, kGemini, kOpenAI, kOtherAi, kLocal}) {
                 if (svc == st.service) continue;
                 TranslateSetup b = st;
                 b.service = svc;
-                const std::string& k = svc == kClaude ? st.claudeKey : svc == kGemini ? st.geminiKey : svc == kLocal ? st.localUrl : st.openaiKey;
+                static const std::string none;
+                const std::string& k = svc == kClaude ? st.claudeKey : svc == kGemini ? st.geminiKey : svc == kLocal ? st.localUrl
+                                       : svc == kOtherAi ? (st.otherUrl.empty() || st.otherModel.empty() ? none : st.otherKey) : st.openaiKey;
                 if (k.empty()) continue;
                 if (std::chrono::steady_clock::now() < healthOf(healthKey(b)).deadUntil) continue;
                 return svc;
@@ -2415,7 +2534,7 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
             else if (why == kFailDead) markDead(bk, e);
             else if (why == kFailLimited) markBusy(bk, 120);
             if (ok) {
-                const char* other = svc == kClaude ? "Claude" : svc == kGemini ? "Gemini" : svc == kLocal ? "Local" : "OpenAI";
+                const char* other = svc == kClaude ? "Claude" : svc == kGemini ? "Gemini" : svc == kLocal ? "Local" : svc == kOtherAi ? "Other AI" : "OpenAI";
                 via = other;
             }
             return ok;
@@ -3044,5 +3163,52 @@ bool checkServiceKey(int service, const std::string& rawKey, std::string& msg) {
         msg = "The key works, but it's busy or out of credit right now.";
     else
         msg = "The service answered with an error (" + std::to_string(status) + "). Try again in a minute.";
+    return false;
+}
+
+bool otherAiModels(const std::string& url, const std::string& rawKey, std::vector<std::string>& ids, std::string& msg) {
+    ids.clear();
+    const std::string base = otherAiBase(url), key = trimText(rawKey);
+    if (base.empty()) { msg = "The address has to start with https://"; return false; }
+    if (key.empty()) { msg = "Paste a key first."; return false; }
+    Http http;
+    HttpRequest r;
+    r.url = base + "/models";
+    r.headers = {"Authorization: Bearer " + key};
+    r.timeoutSec = 20;
+    long status = 0;
+    std::string body, err;
+    if (!http.perform(r, status, body, err)) { msg = "Couldn't reach that address. Check it, and your internet connection."; return false; }
+    if (status == 401 || status == 403) { msg = "That key was refused. Copy it again, the whole thing."; return false; }
+    const json j = json::parse(body, nullptr, false);
+    if (status == 200 && j.is_object() && j.contains("data") && j["data"].is_array())
+        for (const json& m : j["data"])
+            if (m.is_object() && m.contains("id") && m["id"].is_string()) ids.push_back(m["id"].get<std::string>());
+    std::sort(ids.begin(), ids.end());
+    if (ids.empty()) { msg = "This service doesn't list its models. Type the model's name as its own site writes it."; return false; }
+    msg = "Pick a model from the list.";
+    return true;
+}
+
+bool checkOtherAi(const std::string& url, const std::string& rawKey, const std::string& rawModel, std::string& msg) {
+    const std::string base = otherAiBase(url), key = trimText(rawKey), model = trimText(rawModel);
+    if (base.empty()) { msg = "The address has to start with https://"; return false; }
+    if (key.empty()) { msg = "Paste a key first."; return false; }
+    if (model.empty()) { msg = "Pick or type a model first."; return false; }
+    Http http;
+    long status = 0;
+    std::string body, err;
+    if (!otherAiPost(http, base, key, model, json::array({{{"role", "user"}, {"content", "Hi"}}}), 16, 20000, status, body, err)) {
+        msg = "Couldn't reach that address. Check it, and your internet connection.";
+        return false;
+    }
+    if (status == 200) { msg = "It works."; return true; }
+    int why = 0;
+    const json j = json::parse(body, nullptr, false);
+    msg = status == 401 || status == 403 ? "That key was refused. Copy it again, the whole thing."
+          : status == 402                ? "The key is right, but the account has no credit."
+          : status == 404                ? "The key was accepted, but that model isn't at this address. Check its name."
+          : status == 429                ? "The key works, but it's busy or out of credit right now."
+                                         : otherAiProblem(status, j, model, why);
     return false;
 }

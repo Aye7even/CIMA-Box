@@ -76,6 +76,10 @@ public:
     // Who said what in `pcm`, when the "apart" pack is installed too: the phrase is cut where the
     // voice changes and each part is heard on its own. False when it can't (then use transcribe()).
     bool canTellApart() const;
+    // Only who talked when in `pcm` (no words): for captions whose words come from somewhere else. Needs the
+    // "apart" pack and the picked hearing model on disk (its library runs it); empty `spans` = one voice.
+    bool canSplitVoices() const;
+    bool speakers(const std::vector<int16_t>& pcm, std::vector<HearTurn>& spans);
     bool transcribeTurns(const std::vector<int16_t>& pcm, const std::string& languageCode, std::vector<HearTurn>& turns,
                          std::string& detected, std::string& err);
     // For checking a pack by hand: the words in a 16 kHz WAV file, or why not.

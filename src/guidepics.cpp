@@ -9,6 +9,10 @@
 #include "third_party/stb_image.h"
 
 #include "guide_data.h"
+#include "provider_logos.h"
+
+// (The textures of the logos, for the window: see app.h. Here because this file is in no namespace of its own.)
+uint64_t gProviderLogoTex[sizeof(kProviderLogos) / sizeof(kProviderLogos[0])][2] = {};
 
 int guidePicCount() { return int(sizeof(kGuidePics) / sizeof(kGuidePics[0])); }
 
@@ -16,6 +20,17 @@ bool decodeGuidePic(int index, std::vector<uint8_t>& rgba, int& width, int& heig
     if (index < 0 || index >= guidePicCount()) return false;
     int channels = 0;
     unsigned char* px = stbi_load_from_memory(kGuidePics[index].jpg, int(kGuidePics[index].size), &width, &height, &channels, 4);
+    if (!px) return false;
+    rgba.assign(px, px + size_t(width) * size_t(height) * 4);
+    stbi_image_free(px);
+    return true;
+}
+
+bool decodeProviderLogo(int logo, bool little, std::vector<uint8_t>& rgba, int& width, int& height) {
+    if (logo < 0 || logo >= int(sizeof(kProviderLogos) / sizeof(kProviderLogos[0]))) return false;
+    const ProviderLogoData& d = kProviderLogos[logo][little ? 1 : 0];
+    int channels = 0;
+    unsigned char* px = stbi_load_from_memory(d.png, int(d.size), &width, &height, &channels, 4);
     if (!px) return false;
     rgba.assign(px, px + size_t(width) * size_t(height) * 4);
     stbi_image_free(px);

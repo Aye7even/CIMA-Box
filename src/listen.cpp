@@ -28,6 +28,7 @@
 #include "osc.h"
 #include "translate.h"
 #include "voiceid.h"
+#include "apartwords.h"
 #include "hear.h"
 
 namespace {
@@ -601,6 +602,7 @@ struct Listener::Impl {
                     want = cfg.liveCaptions && !cfg.apiKey.empty() && hearingOf(cfg) == 0;  // (ElevenLabs' live transcription)
                     o.apiKey = cfg.apiKey;
                     o.language = onlyLanguage(cfg.s) ? std::string() : cfg.s.fromLang;  // only this language: it says what it heard
+                    o.timestamps = cfg.s.tellApart && cfg.s.apartHere;  // when each word was said: for who said it
                 }
                 if (want && liveStt && liveStt->available()) {
                     liveStt->begin(o);
@@ -942,15 +944,33 @@ struct Listener::Impl {
         const Language* only = onlyLanguage(c.s);
         const std::string sttLang = only ? std::string() : c.s.fromLang;
         // ("Ignore noise" needs nothing more: words came, so it wasn't only noise.)
-        if (job.live.valid() && !c.s.tellApart && !c.soundLabels &&
+        // Told apart on this PC (asked for, and its downloads are here): the live words are enough, and who said
+        // which comes from the sound itself, so the phrase isn't sent a second time.
+        Hear* const hearHere = hearEngine();
+        const bool apartHere = c.s.tellApart && c.s.apartHere && hearHere && hearHere->canSplitVoices();
+        if (job.live.valid() && (!c.s.tellApart || apartHere) && !c.soundLabels &&
             job.live.wait_for(std::chrono::milliseconds(1500)) == std::future_status::ready) {
             const LiveText lt = job.live.get();
             if (lt.ok && !lt.text.empty()) {
-                SpeakerTurn turn;
-                turn.text = t.text = lt.text;
+                t.text = lt.text;
                 t.language = lt.language;  // languageSure stays 0: each line's language is checked below
                 t.words = roughWords(lt.text);
-                t.turns.push_back(turn);
+                std::vector<HearTurn> spans;
+                if (apartHere && hearHere->speakers(job.pcm, spans) && spans.size() > 1)
+                    for (const HearTurn& h : whoSaidWhat(lt.words, spans)) {
+                        if (h.text.empty()) continue;
+                        SpeakerTurn turn;
+                        turn.speaker = h.speaker;
+                        turn.text = h.text;
+                        turn.start = h.start;
+                        turn.end = h.end;
+                        t.turns.push_back(turn);
+                    }
+                if (t.turns.empty()) {
+                    SpeakerTurn turn;
+                    turn.text = lt.text;
+                    t.turns.push_back(turn);
+                }
                 fromLive = true;
             }
         }
@@ -1142,6 +1162,15 @@ struct Listener::Impl {
                 allOut = allOut && lineOut[i];
             }
         }
+        // "Skip speech in my language" with the spoken language on automatic: the service's language for a short
+        // reply ("si", "nee", "da") is a guess, and a wrong guess of the reader's language left the reply out.
+        // Without a sure answer, a line is only the reader's language when its own words clearly are; otherwise
+        // the translator works out what it is.
+        if (c.s.onlyOtherLanguages && c.s.fromLang.empty() && !sure && to)
+            for (size_t i = 0; i < t.turns.size(); ++i) {
+                bool clear = false;
+                if (lineFrom[i] == to && !(findLanguage(guessLanguage(t.turns[i].text, &clear)) == to && clear)) lineFrom[i] = nullptr;
+            }
         auto lineSame = [&](size_t i) { return to != nullptr && lineFrom[i] == to; };  // already in the reader's language
         bool same = true;  // every line is
         for (size_t i = 0; i < t.turns.size(); ++i) same = same && lineSame(i);
@@ -1157,6 +1186,14 @@ struct Listener::Impl {
         // (With voices told apart, a caption that is all another language still goes on to the naming
         // below, so the voice is remembered as one that speaks another language. It isn't translated.)
         if (t.turns.empty() || noise || (same && c.s.onlyOtherLanguages) || (allOut && !c.voiceIds)) {
+            static std::atomic<int> count{0};
+            const int n = ++count;
+            if (n <= 5 || n % 25 == 0) {
+                char b[200];
+                std::snprintf(b, sizeof(b), "Listen: %.1f s left out: %s (%d so far).", job.pcm.size() / 16000.0,
+                              t.turns.empty() ? "no words heard in it" : noise ? "music or noise" : same ? "it was in your language" : "another language than the one captioned", n);
+                logLine(b);
+            }
             std::lock_guard<std::mutex> lk(mtx);
             eraseCaption(job.id);  // noise, music, or nothing to translate
             error.clear();

@@ -82,6 +82,7 @@ struct FeatureSettings {
     // ---- keys
     int realVoiceKey = 0;          // hold: your real voice goes out instead
     int stopKey = 0;               // stop the voice right away
+    int listenKey = 0;             // turns Listen on and off
 
     // ---- profiles: name -> saved settings (no keys)
     std::map<std::string, std::string> profiles;

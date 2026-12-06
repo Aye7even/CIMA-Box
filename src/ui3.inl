@@ -282,7 +282,7 @@ void sidebar(UiModel& m, UiActions& act) {
             if (c.runMode == kModeFish) {
                 if (was == kModeLocal) { c.elevenVoiceId = c.voiceId; c.elevenTtsModel = c.ttsModel; }
                 c.voiceId = c.fishVoiceId;
-                c.ttsModel = c.fishModel.empty() ? "s2.1-pro" : c.fishModel;
+                c.ttsModel = c.fishModel.empty() ? "s3-pro" : c.fishModel;
                 if (c.engine == kVoiceChanger) c.engine = kTranslate;  // Fish Audio has no voice changer
                 if (c.fishKey.empty()) c.page = kPageSettings;         // straight to where its key goes
             }
@@ -920,6 +920,7 @@ const Tile kTiles[] = {
     {"live", kIcWave, "Live transcription", "Voice starts sooner after you talk", "Live transcription"},
     {"emotion", kIcFace, "Carry my emotion", "Laughs, whispers and excitement come through", "Carry my emotion"},
     {"chatbox", kIcChat, "VRChat chatbox", "Your words above your head", "Show in VRChat chatbox"},
+    {"chatonly", kIcChat, "Chatbox only, no voice", "Translated above your head, in your own voice", "Chatbox only, no voice"},
     {"listen", kIcHeadphones, "Captions of others", "Read what people say, translated", "Listen to"},
     {"ear", kIcSpeaker, "Hear them in my ear", "Others, translated, in your headphones", "Hear them in my ear"},
     {"screen", kIcScreen, "Screen translation", "Read game text in your language", "Screen translation"},
@@ -938,7 +939,7 @@ const Tile kTiles[] = {
     {"words", kIcWords, "My word list", "Names written your way, never translated", "My word list"},
     {"share", kIcChat, "Share a setup", "Copy your setup for a friend, without your keys", "Profiles"},
 };
-const char* const kDefaultTiles[] = {"live", "emotion", "chatbox", "listen", "ear", "screen", "overlay", "answer", "meaning"};
+const char* const kDefaultTiles[] = {"live", "emotion", "chatbox", "chatonly", "listen", "ear", "screen", "overlay", "answer", "meaning"};
 
 // -1 = not an on/off feature (it opens something), else 0 / 1.
 int tileOn(const UiModel& m, const std::string& id) {
@@ -946,6 +947,7 @@ int tileOn(const UiModel& m, const std::string& id) {
     if (id == "live") return c.liveStt;
     if (id == "emotion") return c.emotion;
     if (id == "chatbox") return c.chatbox;
+    if (id == "chatonly") return c.chatbox && c.chatOnly && c.engine != kVoiceChanger;
     if (id == "listen") return c.listen.on;
     if (id == "ear") return c.fx.hearThem;
     if (id == "screen") return c.screen.on;
@@ -968,6 +970,7 @@ void tileClick(UiModel& m, UiActions& act, const Tile& t) {
     if (id == "live") c.liveStt = !c.liveStt;
     else if (id == "emotion") c.emotion = !c.emotion;
     else if (id == "chatbox") c.chatbox = !c.chatbox;
+    else if (id == "chatonly") setChatOnly(c, !(c.chatbox && c.chatOnly));
     else if (id == "listen") c.listen.on = !c.listen.on;
     else if (id == "ear") {
         c.fx.hearThem = !c.fx.hearThem;
@@ -992,57 +995,84 @@ void tileClick(UiModel& m, UiActions& act, const Tile& t) {
     else if (id == "words" || id == "share") findJumpTo(m, t.settingsLabel);
 }
 
+// Why a tile can't do anything right now (nullptr = it can). `locked`: clicking it would change nothing.
+const char* tileNeeds(const UiModel& m, const std::string& id, bool& locked) {
+    const Settings& c = m.cfg;
+    locked = true;
+    if (id == "live" && c.runMode != kModeEleven) return "Only with ElevenLabs";
+    if (id == "emotion" && c.runMode == kModeLocal) return "Not in Local Voice";
+    locked = false;
+    if ((id == "meaning" || id == "answer") && c.engine != kTranslate) return "Only in Translate mode";
+    if (id == "chatonly" && c.engine == kVoiceChanger) return "Not in Changer mode";
+    if ((id == "best" || id == "learn") && !isAiService(c.translateService)) return "Needs an AI translator";
+    return nullptr;
+}
+
 std::vector<const Tile*> homeTiles(const UiModel& m) {
     std::vector<const Tile*> out;
+    const bool picked = !m.cfg.homeTiles.empty();
     auto add = [&](const std::string& id) {
-        if (m.cfg.runMode == kModeLocal && (id == "live" || id == "emotion")) return;  // ElevenLabs only
-        if (m.cfg.runMode == kModeFish && id == "live") return;                          // Fish Audio has no live transcription
+        bool locked = false;
+        // The usual set leaves out what this voice service doesn't have. A tile you picked yourself always shows, and says why.
+        if (!picked && tileNeeds(m, id, locked) && locked) return;
         for (const Tile& t : kTiles)
             if (id == t.id && std::find(out.begin(), out.end(), &t) == out.end()) out.push_back(&t);
     };
-    if (m.cfg.homeTiles.empty()) for (const char* id : kDefaultTiles) add(id);
+    if (!picked) for (const char* id : kDefaultTiles) add(id);
     else for (const std::string& id : m.cfg.homeTiles) add(id);
     return out;
 }
 
 void tileGrid(UiModel& m, UiActions& act) {
     std::vector<const Tile*> tiles = homeTiles(m);
-    if (!m.cfg.showAll && tiles.size() > 6) tiles.resize(6);  // Simple view: the first two rows
+    if (!m.cfg.showAll && m.cfg.homeTiles.empty() && tiles.size() > 6) tiles.resize(6);  // Simple view: the first two rows of the usual set
     const float w = ImGui::GetContentRegionAvail().x, gapW = em() * 0.7f;
     const int cols = std::max(2, std::min(4, int((w + gapW) / (em() * 12.5f + gapW))));
-    const float tw = std::floor((w - gapW * float(cols - 1)) / float(cols)), th = em() * 6.4f, armW = em() * 1.9f;
+    const float tw = std::floor((w - gapW * float(cols - 1)) / float(cols)), th = em() * 6.8f, armW = em() * 1.9f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     for (size_t i = 0; i < tiles.size(); ++i) {
         const Tile& t = *tiles[i];
         const int r = int(i) / cols, cIdx = int(i) % cols;
         const ImVec2 a(origin.x + float(cIdx) * (tw + gapW), origin.y + float(r) * (th + gapW)), b(a.x + tw, a.y + th);
-        const int on = tileOn(m, t.id);
+        bool locked = false;
+        const char* needs = tileNeeds(m, t.id, locked);
+        const int on = locked ? 0 : tileOn(m, t.id);
+        const bool lit = on == 1 && !needs;  // switched on and doing something
         ImGui::PushID(t.id);
         ImGui::SetCursorScreenPos(a);
-        const bool pressed = ImGui::InvisibleButton("##tile", ImVec2(tw - armW, th));
+        const bool pressed = ImGui::InvisibleButton("##tile", ImVec2(tw - armW, th)) && !locked;
         const bool hot = ImGui::IsItemHovered();
+        if (hot && !locked) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::SetCursorScreenPos(ImVec2(b.x - armW, a.y));
         const bool more = ImGui::InvisibleButton("##arm", ImVec2(armW, th));
         const bool armHot = ImGui::IsItemHovered();
-        if (armHot) ImGui::SetTooltip("%s", T("Its full settings"));
+        if (armHot) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("%s", T("Its full settings"));
+        }
         ImGui::PopID();
-        dl->AddRectFilled(a, b, col(hot || armHot ? kFieldHover : kPanel), em() * 0.8f);
-        if (on == 1) dl->AddRect(a, b, col(kSignal), em() * 0.8f, 0, 1.6f);
+        const ImVec4 wash(kSignal.x, kSignal.y, kSignal.z, hot || armHot ? 0.20f : 0.13f);
+        dl->AddRectFilled(a, b, col((hot && !locked) || armHot ? kFieldHover : kPanel), em() * 0.8f);
+        if (lit) dl->AddRectFilled(a, b, col(wash), em() * 0.8f);
+        dl->AddRect(a, b, col(lit ? kSignal : on == 1 ? kBusy : kLine), em() * 0.8f, 0, lit ? 2.f : 1.f);
         dl->AddLine(ImVec2(b.x - armW, a.y + em() * 0.7f), ImVec2(b.x - armW, b.y - em() * 0.7f), col(kLine), 1.f);
         const ImVec2 cc(b.x - armW * 0.5f, a.y + th * 0.5f);
         const float cs = em() * 0.28f;
         dl->AddLine(ImVec2(cc.x - cs * 0.4f, cc.y - cs), ImVec2(cc.x + cs * 0.4f, cc.y), col(armHot ? kSignal : kMuted), 1.8f);
         dl->AddLine(ImVec2(cc.x + cs * 0.4f, cc.y), ImVec2(cc.x - cs * 0.4f, cc.y + cs), col(armHot ? kSignal : kMuted), 1.8f);
-        // Icon in a soft square, the state on the right, then the name and what it does.
-        const float pad = em() * 0.8f, isz = em() * 1.9f;
+        // Icon in a soft square, the state in a pill on the right, then the name and what it does.
+        const float pad = em() * 0.8f, isz = em() * 2.05f;
         const ImVec2 ia(a.x + pad, a.y + pad);
-        dl->AddRectFilled(ia, ImVec2(ia.x + isz, ia.y + isz), col(on == 1 ? ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.18f) : kField), em() * 0.45f);
-        drawIcon(dl, t.icon, ImVec2(ia.x + isz * 0.5f, ia.y + isz * 0.5f), isz * 0.58f, col(on == 1 ? kSignal : kMuted));
-        const char* state = on == 1 ? T("On") : on == 0 ? T("Off") : t.icon == kIcCaptions ? T("Open") : t.icon == kIcCheck ? T("Run") : T("Edit");
-        ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase * 0.82f);
+        dl->AddRectFilled(ia, ImVec2(ia.x + isz, ia.y + isz), col(lit ? kSignal : kField), em() * 0.45f);
+        drawIcon(dl, t.icon, ImVec2(ia.x + isz * 0.5f, ia.y + isz * 0.5f), isz * 0.58f, col(lit ? kOnSignal : locked ? kLine : kMuted));
+        const char* state = locked ? T("Not here") : on == 1 ? T("On") : on == 0 ? T("Off") : t.icon == kIcCaptions ? T("Open") : t.icon == kIcCheck ? T("Run") : T("Edit");
+        ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase * 0.86f);
         const ImVec2 ss = ImGui::CalcTextSize(state);
-        dl->AddText(ImVec2(b.x - armW - pad * 0.7f - ss.x, ia.y + (isz - ss.y) * 0.5f), col(on == 1 ? kSignal : kMuted), state);
+        const float pillH = ss.y + em() * 0.3f, pillW = ss.x + em() * 1.0f;
+        const ImVec2 pa(b.x - armW - pad * 0.6f - pillW, ia.y + (isz - pillH) * 0.5f);
+        dl->AddRectFilled(pa, ImVec2(pa.x + pillW, pa.y + pillH), col(lit ? kSignal : kField), pillH * 0.5f);
+        dl->AddText(ImVec2(pa.x + em() * 0.5f, pa.y + em() * 0.15f), col(lit ? kOnSignal : on == 1 ? kBusy : kMuted), state);
         ImGui::PopFont();
         dl->PushClipRect(a, ImVec2(b.x - armW - em() * 0.3f, b.y), true);
         {
@@ -1051,15 +1081,18 @@ void tileGrid(UiModel& m, UiActions& act) {
             const float nw = ImGui::CalcTextSize(T(t.name)).x;
             ImGui::PopFont();
             ImGui::PushFont(gSemibold, nw > room ? base * std::max(0.72f, room / nw) : base);
-            dl->AddText(ImVec2(a.x + pad, ia.y + isz + em() * 0.35f), col(kText), T(t.name));
+            dl->AddText(ImVec2(a.x + pad, ia.y + isz + em() * 0.35f), col(locked ? kMuted : kText), T(t.name));
             ImGui::PopFont();
         }
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.82f);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(a.x + pad, ia.y + isz + em() * 1.55f), col(kMuted), T(t.what), nullptr,
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(a.x + pad, ia.y + isz + em() * 1.55f), col(needs ? kBusy : kMuted), T(needs ? needs : t.what), nullptr,
                     tw - armW - pad * 1.5f);
         ImGui::PopFont();
         dl->PopClipRect();
-        if (hot) ImGui::SetTooltip("%s", T(t.what));
+        if (hot) {
+            if (needs) ImGui::SetTooltip("%s\n%s", T(t.what), T(needs));
+            else ImGui::SetTooltip("%s", T(t.what));
+        }
         if (pressed) tileClick(m, act, t);
         if (more) findJumpTo(m, t.settingsLabel);
     }
@@ -1081,8 +1114,11 @@ void editTilesPopup(UiModel& m) {
     bool changed = false;
     for (const Tile& t : kTiles) {
         bool shownNow = std::find(ids.begin(), ids.end(), t.id) != ids.end();
+        bool locked = false;
+        const char* needs = tileNeeds(m, t.id, locked);
         ImGui::BeginDisabled(!shownNow && ids.size() >= 12);
-        if (ImGui::Checkbox(T(t.name), &shownNow)) {
+        const std::string boxLabel = std::string(T(t.name)) + (needs && locked ? std::string("  (") + T(needs) + ")" : std::string()) + "###" + t.id;
+        if (ImGui::Checkbox(boxLabel.c_str(), &shownNow)) {
             changed = true;
             if (shownNow) ids.push_back(t.id);
             else ids.erase(std::find(ids.begin(), ids.end(), t.id));
@@ -1308,6 +1344,8 @@ void homePage(UiModel& m, UiActions& act) {
             if (c.engine != kVoiceChanger && !m.sentText.empty()) statusLine("They heard", m.sentText, kSignal);
             if (c.engine != kVoiceChanger && !m.sentText.empty() && !m.meaningText.empty())
                 statusLine("Which means", m.meaningText, kMuted);
+            else if (c.engine != kVoiceChanger && !m.sentText.empty() && !m.meaningProblem.empty())
+                statusLine("Which means", std::string(T("Couldn't be checked: ")) + T(m.meaningProblem), kBusy);
         } else {
             ImGui::TextColored(kMuted, "%s", T(c.engine == kVoiceChanger ? "Changer mode sends your voice straight through, without text."
                                                                          : "What you say will show up here."));
@@ -1386,15 +1424,17 @@ void homePage(UiModel& m, UiActions& act) {
         cardTitle("Quick toggles");
         if (glow) jumpGlow(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         const ImGuiStyle& st = ImGui::GetStyle();
-        const float b1 = ImGui::CalcTextSize(T("All features")).x + st.FramePadding.x * 2,
-                    b2 = ImGui::CalcTextSize(T("Edit tiles")).x + st.FramePadding.x * 2;
+        const float b1 = ImGui::CalcTextSize(T("All features")).x + st.FramePadding.x * 2 + em() * 1.2f,
+                    b2 = ImGui::CalcTextSize(T("Edit tiles")).x + st.FramePadding.x * 2 + em() * 1.2f;
+        const float afterY = ImGui::GetCursorPosY();
         ImGui::SameLine(0, 0);
-        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - b1 - b2 - em() * 0.6f, rowY + em() * 0.15f));
-        if (ImGui::SmallButton(T("All features"))) c.page = kPageFeatures;
+        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - b1 - b2 - em() * 0.6f, rowY));
+        if (button("All features", false, b1)) c.page = kPageFeatures;
         ImGui::SameLine(0, em() * 0.6f);
-        ImGui::SetCursorPosY(rowY + em() * 0.15f);  // SameLine drops it to the title's text line, lower than the first
-        if (ImGui::SmallButton(T("Edit tiles"))) ImGui::OpenPopup("##edittiles");
+        ImGui::SetCursorPosY(rowY);  // SameLine drops it to the title's text line, lower than the first
+        if (button("Edit tiles", true, b2)) ImGui::OpenPopup("##edittiles");
         editTilesPopup(m);
+        ImGui::SetCursorPosY(std::max(afterY, ImGui::GetCursorPosY()));
         ImGui::PushTextWrapPos(0.f);
         ImGui::TextColored(kMuted, "%s", T("Shortcuts for the extras you use most. Their full settings are a click away."));
         ImGui::PopTextWrapPos();
@@ -1459,6 +1499,10 @@ void lastLineCard(UiModel& m, UiActions& act) {
                 gap(0.2f);
                 ImGui::TextColored(kMuted, "%s", T("Which means"));
                 ImGui::TextColored(kMuted, "%s", m.meaningText.c_str());
+            } else if (!m.meaningProblem.empty()) {
+                gap(0.2f);
+                ImGui::TextColored(kMuted, "%s", T("Which means"));
+                ImGui::TextColored(kBusy, "%s%s", T("Couldn't be checked: "), T(m.meaningProblem));
             }
         }
         if (m.cfg.engine != kVoiceChanger && m.cfg.emotion && !m.delivery.empty()) note(m.delivery);
@@ -1502,7 +1546,7 @@ void tryLineCard(UiModel& m, UiActions& act) {
 }
 
 void voicePage(UiModel& m, UiActions& act) {
-    // Your settings in three sections. Voice and language come first: they're what the page is named
+    // Your settings in three tabs. Voice and language come first: they're what the page is named
     // for and what gets changed most. Then the microphone, then where the sound goes. On the right,
     // the last line and (with everything shown) a way to try one.
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -1510,11 +1554,12 @@ void voicePage(UiModel& m, UiActions& act) {
     const bool side = avail.x > em() * 46.f;
     const float rightW = side ? std::min(em() * 20.f, avail.x * 0.34f) : 0.f;
     ImGui::BeginChild("voicecol", ImVec2(side ? avail.x - rightW - gapW : 0.f, 0), 0, ImGuiWindowFlags_NoBackground);
-    sectionCard("voice", "Voice and language", voicePanel, m, act);
-    gap(0.7f);
-    sectionCard("mic", "Microphone", inputPanel, m, act);
-    gap(0.7f);
-    sectionCard("out", "Where it goes", outputPanel, m, act);
+    static const char* const kTabs[] = {"Voice and language", "Microphone", "Where it goes"};
+    static int tab = 0;
+    pageTabs("##voicetab", kPageVoice, kTabs, 3, tab, std::min(ImGui::GetContentRegionAvail().x, em() * 34.f));
+    if (tab == 0) sectionCard("voice", kTabs[0], voicePanel, m, act);
+    else if (tab == 1) sectionCard("mic", kTabs[1], inputPanel, m, act);
+    else sectionCard("out", kTabs[2], outputPanel, m, act);
     if (!side) {
         gap(0.7f);
         if (beginCard("lastline")) lastLineCard(m, act);
@@ -1617,41 +1662,69 @@ void miniView(UiModel& m, UiActions& act) {
     {
         const float floorY = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - bottomH;
         const float room = floorY - ImGui::GetCursorScreenPos().y - em() * 0.2f;
-        if (!c.listen.on) {
-            if (room > ImGui::GetFrameHeight()) {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(kMuted, "%s", T("Listen is off"));
-                ImGui::SameLine(0, em() * 0.8f);
-                if (button("Turn on Listen", false, em() * 9.f)) c.listen.on = true;
-            }
-        } else if (room > em() * 2.4f) {
+        if (room > ImGui::GetFrameHeight()) {
             ImGui::BeginChild("##minithem", ImVec2(0, room), 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+            const ImVec2 hp = ImGui::GetCursorScreenPos();
+            const float hw = ImGui::GetContentRegionAvail().x, lsh = std::floor(em() * 1.2f), lsw = lsh * 1.8f;
+            ImDrawList* ldl = ImGui::GetWindowDrawList();
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
+            ImGui::SetCursorScreenPos(ImVec2(hp.x, hp.y + (lsh - ImGui::GetFontSize()) * 0.5f));
             ImGui::TextColored(kMuted, "%s", T("Around you"));
             const PageState ls = listenState(m);
-            if (ls.text[0]) {
-                ImGui::SameLine(0, em() * 0.6f);
-                ImGui::TextColored(ls.color, "%s", T(ls.text));
-            }
+            ImGui::SameLine(0, em() * 0.6f);
+            if (!c.listen.on) ImGui::TextColored(kMuted, "%s", T("Listen is off"));
+            else if (ls.text[0]) ImGui::TextColored(ls.color, "%s", T(ls.text));
+            // The Listen switch, at the right of this line, whatever Listen is doing.
+            const char* lname = T("Listen");
+            const float lnameW = ImGui::CalcTextSize(lname).x;
+            ldl->AddText(ImVec2(hp.x + hw - lsw - em() * 0.5f - lnameW, hp.y + (lsh - ImGui::GetFontSize()) * 0.5f), col(c.listen.on ? kText : kMuted), lname);
             ImGui::PopFont();
-            int shown = 0;
-            for (auto it = m.captions.rbegin(); it != m.captions.rend() && shown < 6; ++it) {
-                if (it->pending || it->lines.empty()) continue;
-                for (const CaptionLine& line : it->lines) {
-                    if (shown >= 6 || line.text.empty()) continue;
-                    const bool person = line.voiceId >= 0 && c.fx.voiceIds;
-                    if (person && std::find(m.mutedVoices.begin(), m.mutedVoices.end(), line.voiceId) != m.mutedVoices.end()) continue;
-                    const ImVec4 who = person ? kPeople[line.voiceId % 12] : kMuted;
-                    const ImVec2 at = ImGui::GetCursorScreenPos();
-                    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + em() * 0.3f, at.y + em() * 0.62f), em() * 0.22f, col(who), 12);
-                    ImGui::SetCursorScreenPos(ImVec2(at.x + em() * 0.9f, at.y));
-                    ImGui::PushTextWrapPos(0.f);
-                    ImGui::TextUnformatted(line.text.c_str());
-                    ImGui::PopTextWrapPos();
-                    ++shown;
+            const ImVec2 lsp(hp.x + hw - lsw, hp.y);
+            ImGui::SetCursorScreenPos(ImVec2(lsp.x - em() * 0.5f - lnameW, lsp.y));
+            if (ImGui::InvisibleButton("##minilisten", ImVec2(lsw + em() * 0.5f + lnameW, lsh))) c.listen.on = !c.listen.on;
+            const bool lhot = ImGui::IsItemHovered();
+            drawSwitch(lsp, lsh, c.listen.on, lhot, ImGui::GetID("##minilistenanim"));
+            if (lhot) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", T(c.listen.on ? "Turn Listen off" : "Turn Listen on"));
+            }
+            const float top = hp.y + lsh + em() * 0.35f, bottom = hp.y + room;
+            if (c.listen.on && bottom - top > em() * 1.2f) {
+                // The newest lines that fit, measured from the newest backwards, then drawn oldest first so the newest sits at the bottom.
+                const float dotW = em() * 0.9f, wrapW = std::max(em() * 4.f, hw - dotW), lineGap = em() * 0.2f;
+                std::vector<const CaptionLine*> fit;
+                float used = 0.f;
+                bool full = false;
+                for (auto it = m.captions.rbegin(); it != m.captions.rend() && !full && fit.size() < 12; ++it) {
+                    if (it->pending || it->lines.empty()) continue;
+                    for (auto ln = it->lines.rbegin(); ln != it->lines.rend(); ++ln) {
+                        if (ln->text.empty()) continue;
+                        const bool person = ln->voiceId >= 0 && c.fx.voiceIds;
+                        if (person && std::find(m.mutedVoices.begin(), m.mutedVoices.end(), ln->voiceId) != m.mutedVoices.end()) continue;
+                        const float h = ImGui::CalcTextSize(ln->text.c_str(), nullptr, false, wrapW).y + lineGap;
+                        if (!fit.empty() && used + h > bottom - top) { full = true; break; }
+                        fit.push_back(&*ln);
+                        used += h;
+                        if (fit.size() >= 12) break;
+                    }
+                }
+                if (fit.empty()) {
+                    ImGui::SetCursorScreenPos(ImVec2(hp.x, bottom - ImGui::GetTextLineHeight()));
+                    ImGui::TextColored(kMuted, "%s", T("Captions show up here when someone speaks."));
+                } else {
+                    float yAt = std::max(top, bottom - used);
+                    ldl->PushClipRect(ImVec2(hp.x, top), ImVec2(hp.x + hw, bottom), true);
+                    for (size_t i = fit.size(); i-- > 0;) {
+                        const CaptionLine& line = *fit[i];
+                        const bool person = line.voiceId >= 0 && c.fx.voiceIds;
+                        const ImVec4 who = person ? kPeople[line.voiceId % 12] : kMuted;
+                        ldl->AddCircleFilled(ImVec2(hp.x + em() * 0.3f, yAt + em() * 0.62f), em() * 0.22f, col(who), 12);
+                        ldl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(hp.x + dotW, yAt), col(i == 0 ? kText : kLabel), line.text.c_str(), nullptr, wrapW);
+                        yAt += ImGui::CalcTextSize(line.text.c_str(), nullptr, false, wrapW).y + lineGap;
+                    }
+                    ldl->PopClipRect();
                 }
             }
-            if (shown == 0) ImGui::TextColored(kMuted, "%s", T("Captions show up here when someone speaks."));
             ImGui::EndChild();
         }
     }
@@ -1778,6 +1851,82 @@ std::string usageRole(const Settings& c, int svc) {
     return std::string();
 }
 
+// The days as a line with the area under it filled; several parts are stacked on each other.
+// Returns the day under the pointer (-1: none), so the caller can say more about it.
+int usageLine(int days, int parts, const std::function<double(int, int)>& at, const ImVec4* colors,
+              const std::function<std::string(int)>& dayName, const std::function<std::string(double)>& say, float chartH) {
+    days = std::max(1, days);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, slot = w / float(days), labelH = ImGui::GetTextLineHeight();
+    const float floorY = p.y + labelH + chartH;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    std::vector<double> total(size_t(days), 0.0), low(size_t(days), 0.0);
+    double most = 0;
+    for (int i = 0; i < days; ++i) {
+        for (int k = 0; k < parts; ++k) total[size_t(i)] += std::max(0.0, at(i, k));
+        most = std::max(most, total[size_t(i)]);
+    }
+    for (int line = 0; line <= 2; ++line) {  // the floor of the chart, and two faint lines at half and full height
+        const float ly = floorY - chartH * 0.5f * float(line);
+        dl->AddLine(ImVec2(p.x, ly), ImVec2(p.x + w, ly), col(ImVec4(kLine.x, kLine.y, kLine.z, line == 0 ? 1.f : 0.45f)));
+    }
+    const auto xOf = [&](int i) { return p.x + slot * (float(i) + 0.5f); };
+    const auto yOf = [&](double v) { return most > 0 ? floorY - float(v / most) * chartH : floorY; };
+    const ImDrawListFlags was = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;  // (soft edges would show as seams between one day's piece and the next)
+    for (int k = 0; k < parts; ++k) {
+        for (int i = 0; i + 1 < days; ++i) {
+            const double a0 = low[size_t(i)], a1 = a0 + std::max(0.0, at(i, k));
+            const double b0 = low[size_t(i) + 1], b1 = b0 + std::max(0.0, at(i + 1, k));
+            if (a1 <= a0 && b1 <= b0) continue;
+            dl->AddQuadFilled(ImVec2(xOf(i), yOf(a0)), ImVec2(xOf(i), yOf(a1)), ImVec2(xOf(i + 1), yOf(b1)), ImVec2(xOf(i + 1), yOf(b0)),
+                              col(ImVec4(colors[k].x, colors[k].y, colors[k].z, 0.30f)));
+        }
+        for (int i = 0; i < days; ++i) low[size_t(i)] += std::max(0.0, at(i, k));
+    }
+    dl->Flags = was;
+    std::fill(low.begin(), low.end(), 0.0);
+    for (int k = 0; k < parts; ++k) {
+        for (int i = 0; i + 1 < days; ++i) {
+            const double a = std::max(0.0, at(i, k)), b = std::max(0.0, at(i + 1, k));
+            if ((a > 0 || b > 0 || parts == 1) && days > 1)
+                dl->AddLine(ImVec2(xOf(i), yOf(low[size_t(i)] + a)), ImVec2(xOf(i + 1), yOf(low[size_t(i) + 1] + b)), col(colors[k]), em() * 0.14f);
+        }
+        for (int i = 0; i < days; ++i) low[size_t(i)] += std::max(0.0, at(i, k));
+    }
+    const ImVec4 dot = parts == 1 ? colors[0] : kText;
+    const bool inWindow = ImGui::IsWindowHovered(), few = days <= 10;
+    int hot = -1;
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.78f);
+    if (!few && most > 0) dl->AddText(ImVec2(p.x, floorY - chartH - ImGui::GetTextLineHeight() - em() * 0.1f), col(kMuted), say(most).c_str());
+    for (int i = 0; i < days; ++i) {
+        const float x = xOf(i), y = yOf(total[size_t(i)]);
+        const ImVec2 s0(p.x + slot * float(i), p.y), s1(p.x + slot * float(i + 1), floorY + em() * 1.5f);
+        const bool hotDay = inWindow && ImGui::IsMouseHoveringRect(s0, s1);
+        if (hotDay) {
+            hot = i;
+            dl->AddLine(ImVec2(x, floorY - chartH), ImVec2(x, floorY), col(ImVec4(kText.x, kText.y, kText.z, 0.35f)));
+        }
+        if (few || hotDay) {
+            dl->AddCircleFilled(ImVec2(x, y), em() * (hotDay ? 0.32f : 0.22f), col(dot), 16);
+            dl->AddCircleFilled(ImVec2(x, y), em() * (hotDay ? 0.15f : 0.09f), col(kPanel), 12);
+        }
+        if (few && total[size_t(i)] > 0) {
+            const std::string v = say(total[size_t(i)]);
+            const ImVec2 vs = ImGui::CalcTextSize(v.c_str());
+            dl->AddText(ImVec2(std::max(p.x, std::min(p.x + w - vs.x, x - vs.x * 0.5f)), y - vs.y - em() * 0.4f), col(kText), v.c_str());
+        }
+        if (few || (days - 1 - i) % 5 == 0) {
+            const std::string day = dayName(i);
+            const ImVec2 ds = ImGui::CalcTextSize(day.c_str());
+            dl->AddText(ImVec2(std::max(p.x, std::min(p.x + w - ds.x, x - ds.x * 0.5f)), floorY + em() * 0.3f), col(i + 1 == days ? kSignal : kMuted), day.c_str());
+        }
+    }
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(w, labelH + chartH + em() * 1.6f));
+    return hot;
+}
+
 void usagePage(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     // This session, today, 7 days, 30 days; and the service shown. (For tests: CIMA_TEST_USAGE="service,range".)
@@ -1799,18 +1948,87 @@ void usagePage(UiModel& m, UiActions& act) {
     gap(0.4f);
 
     // The services, side by side: each with what it came to in this range.
-    struct Svc { int use; const char* name; int translate; };
-    static const Svc kSvcs[] = {{kUseEleven, "ElevenLabs", -1}, {kUseFish, "Fish Audio", -1}, {kUseClaude, "Claude", kClaude}, {kUseGemini, "Gemini", kGemini},
-                                {kUseOpenAI, "OpenAI", kOpenAI}, {kUseDeepL, "DeepL", kDeepL}, {kUseMicrosoft, "Microsoft Azure", kMicrosoft},
-                                {kUseLocal, "This PC", kLocal}};
+    struct Svc { int use; const char* name; int translate; ImVec4 color; const char* key; };
+    static const Svc kSvcs[] = {{kUseEleven, "ElevenLabs", -1, rgb(0xE8B05E), "eleven"}, {kUseFish, "Fish Audio", -1, rgb(0x6FC3DF), "fish"},
+                                {kUseClaude, "Claude", kClaude, rgb(0xE59A6B), "claude"}, {kUseGemini, "Gemini", kGemini, rgb(0x8FB2F2), "gemini"},
+                                {kUseOpenAI, "OpenAI", kOpenAI, rgb(0x7FD6A4), "openai"}, {kUseDeepL, "DeepL", kDeepL, rgb(0xB9A3FF), "deepl"},
+                                {kUseMicrosoft, "Microsoft Azure", kMicrosoft, rgb(0x6B9BE8), "microsoft"}, {kUseOtherAi, "Other AI", kOtherAi, rgb(0xE59AD0), "other_ai"},
+                                {kUseLocal, "This PC", kLocal, rgb(0x9AA3B5), "local"}};
     {
-        const int n = int(sizeof(kSvcs) / sizeof(*kSvcs));
-        const float gapW = em() * 0.5f, w = (ImGui::GetContentRegionAvail().x - gapW * float(n - 1)) / float(n);
-        const float h = em() * 3.05f;
+        const auto setUp = [&](int use) {
+            switch (use) {
+            case kUseEleven: return !c.apiKey.empty();
+            case kUseFish: return !c.fishKey.empty();
+            case kUseClaude: return !c.claudeKey.empty();
+            case kUseGemini: return !c.geminiKey.empty();
+            case kUseOpenAI: return !c.openaiKey.empty();
+            case kUseDeepL: return !c.deeplKey.empty();
+            case kUseMicrosoft: return !c.msKey.empty();
+            case kUseOtherAi: return !c.otherKey().empty();
+            default: return c.runMode == kModeLocal || c.translateService == kLocal || c.captionService() == kLocal;
+            }
+        };
+        // The services you ticked; without a choice, the ones you have set up or used in this range (the others would be a row of zeros).
+        const auto watched = [&](const Svc& s) { return std::find(c.usageWatch.begin(), c.usageWatch.end(), s.key) != c.usageWatch.end(); };
+        std::vector<const Svc*> shown;
+        for (const Svc& s : kSvcs)
+            if (c.usageWatch.empty() ? setUp(s.use) || !t.service(s.use).empty() : watched(s)) shown.push_back(&s);
+        if (shown.empty()) shown.push_back(&kSvcs[0]);
+        {
+            const ImVec2 back = ImGui::GetCursorScreenPos();
+            const float bw = ImGui::CalcTextSize(T("Choose services")).x + ImGui::GetStyle().FramePadding.x * 2 + em() * 1.2f;
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + avail.x - bw, origin.y));
+            static bool testOpen = std::getenv("CIMA_TEST_USAGE_PICK") != nullptr;  // (for tests: a picture of the list)
+            const bool pick = button("Choose services", false, bw);
+            if (pick || (testOpen && ImGui::GetFrameCount() > 20)) {
+                testOpen = false;
+                ImGui::OpenPopup("##usewatch");
+            }
+            ImGui::SetNextWindowSize(ImVec2(em() * 19.f, 0));
+            if (ImGui::BeginPopup("##usewatch")) {
+                ImGui::PushTextWrapPos(0.f);
+                heading("Services on this page", 1.05f);
+                note("Tick the ones you want to see here. Every service keeps counting either way.");
+                ImGui::PopTextWrapPos();
+                gap(0.3f);
+                std::vector<std::string> keys;
+                for (const Svc* s : shown) keys.push_back(s->key);
+                bool changed = false;
+                for (const Svc& s : kSvcs) {
+                    bool on = std::find(keys.begin(), keys.end(), s.key) != keys.end();
+                    ImGui::BeginDisabled(on && keys.size() <= 1);
+                    ImGui::PushStyleColor(ImGuiCol_CheckMark, s.color);
+                    if (ImGui::Checkbox((std::string(T(s.name)) + "###" + s.key).c_str(), &on)) {
+                        changed = true;
+                        if (on) keys.push_back(s.key);
+                        else keys.erase(std::find(keys.begin(), keys.end(), s.key));
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::EndDisabled();
+                }
+                if (changed) c.usageWatch = keys;
+                gap(0.3f);
+                ImGui::BeginDisabled(c.usageWatch.empty());
+                if (button("Back to the usual ones")) c.usageWatch.clear();
+                ImGui::EndDisabled();
+                ImGui::EndPopup();
+            }
+            ImGui::SetCursorScreenPos(back);
+        }
+        bool have = false;
+        for (const Svc* s : shown) have = have || s->use == service;
+        if (!have) service = shown[0]->use;
+        // Side by side, and onto a second row when there are too many for one.
+        const int n = int(shown.size());
+        const float gapW = em() * 0.6f, room = ImGui::GetContentRegionAvail().x;
+        const int perRow = std::max(1, std::min(n, int((room + gapW) / (em() * 9.5f + gapW))));
+        const float w = std::min(em() * 13.f, (room - gapW * float(perRow - 1)) / float(perRow));
+        const float h = em() * 4.1f;
+        const int rows = (n + perRow - 1) / perRow;
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         for (int i = 0; i < n; ++i) {
-            const Svc& s = kSvcs[i];
+            const Svc& s = *shown[i];
             const UseAmount a = t.service(s.use);
             std::string value;
             if (s.use == kUseEleven) {
@@ -1820,33 +2038,37 @@ void usagePage(UiModel& m, UiActions& act) {
                                                             : usageShort(double(a.letters)) + " " + T("letters");
             } else if (s.use == kUseDeepL || s.use == kUseMicrosoft) {
                 value = usageShort(double(a.letters)) + " " + T("letters");
-            } else if (s.use == kUseLocal) {
+            } else if (s.use == kUseLocal || s.use == kUseOtherAi) {
                 value = usageCount(a.requests) + " " + T("lines");
             } else {
                 value = usageMoney(a.dollars);
             }
-            const ImVec2 a0(p.x + (w + gapW) * float(i), p.y);
+            const ImVec2 a0(p.x + (w + gapW) * float(i % perRow), p.y + (h + gapW) * float(i / perRow));
             ImGui::SetCursorScreenPos(a0);
-            ImGui::PushID(i);
+            ImGui::PushID(s.use);
             if (ImGui::InvisibleButton("##svc", ImVec2(w, h))) service = s.use;
             const bool hot = ImGui::IsItemHovered();
             ImGui::PopID();
             const bool on = service == s.use, used = !a.empty();
-            // The one being shown is tinted and outlined; one with nothing in this range is quieter.
-            dl->AddRectFilled(a0, ImVec2(a0.x + w, a0.y + h), col(on ? mix(kPanel, kSignal, 0.16f) : hot ? mix(kPanel, kField, 0.7f) : kPanel), em() * 0.55f);
-            if (on) dl->AddRect(a0, ImVec2(a0.x + w, a0.y + h), col(kSignal), em() * 0.55f, 0, 1.6f);
+            // Each service has its colour. The one being shown is tinted and outlined; one with nothing in this range is quieter.
+            dl->AddRectFilled(a0, ImVec2(a0.x + w, a0.y + h), col(on ? mix(kPanel, kSignal, 0.16f) : hot ? mix(kPanel, kField, 0.7f) : kPanel), em() * 0.7f);
+            if (on) dl->AddRect(a0, ImVec2(a0.x + w, a0.y + h), col(kSignal), em() * 0.7f, 0, 1.6f);
             if (hot && !on) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const float pad = em() * 0.9f;
+            static const int kUseLogo[kUseServices] = {kLogoEleven, kLogoClaude, kLogoGemini, kLogoOpenAI, kLogoDeepL, kLogoMicrosoft, -1, kLogoFish, -1};
+            if (!providerLogo(dl, kUseLogo[s.use], ImVec2(a0.x + pad + em() * 0.25f, a0.y + em() * 1.08f), em() * 1.05f))
+                dl->AddCircleFilled(ImVec2(a0.x + pad + em() * 0.25f, a0.y + em() * 1.08f), em() * 0.25f, col(used || on ? s.color : kLine), 16);
             dl->PushClipRect(a0, ImVec2(a0.x + w - em() * 0.4f, a0.y + h), true);
-            ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase * 0.95f);
-            dl->AddText(ImVec2(a0.x + em() * 0.75f, a0.y + em() * 0.45f), col(on || used ? kText : kMuted), T(s.name));
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.88f);
+            dl->AddText(ImVec2(a0.x + pad + em() * 1.1f, a0.y + em() * 0.6f), col(on ? kText : kMuted), T(s.name));
             ImGui::PopFont();
-            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
-            dl->AddText(ImVec2(a0.x + em() * 0.75f, a0.y + em() * 1.65f), col(on ? kText : kMuted), value.c_str());
+            ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase * 1.25f);
+            dl->AddText(ImVec2(a0.x + pad, a0.y + em() * 1.95f), col(on || used ? kText : kMuted), value.c_str());
             ImGui::PopFont();
             dl->PopClipRect();
         }
-        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h));
-        gap(0.5f);
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h * float(rows) + gapW * float(rows - 1)));
+        gap(0.7f);
     }
 
     const ImVec2 top = ImGui::GetCursorScreenPos();
@@ -1859,8 +2081,7 @@ void usagePage(UiModel& m, UiActions& act) {
         if (s.use == service) name = s.name;
 
     // ---- the left column, top: the totals
-    const float topH = std::min(bodyH * 0.5f, em() * 13.f);
-    beginPanel("usetotals", ImVec2(leftW, topH), name);
+    beginPanel("usetotals", ImVec2(leftW, 0), name, true);
     if (service == kUseEleven) {
         const Quota& q = m.elevenQuota;
         const long long left = q.known ? std::max(0LL, q.limit - q.used) : -1;
@@ -1932,7 +2153,8 @@ void usagePage(UiModel& m, UiActions& act) {
     } else {  // a model on this PC
         char ms[32] = "-";
         if (all.requests > 0) std::snprintf(ms, sizeof(ms), TF("%.2f s"), double(all.workMs) / double(all.requests) / 1000.0);
-        usageBigNumbers({{usageCount(all.requests), "lines translated"}, {ms, "usual time per line"}, {"$0", "free, nothing sent"}});
+        if (service == kUseOtherAi) usageBigNumbers({{usageCount(all.requests), "lines translated"}, {ms, "usual time per line"}});
+        else usageBigNumbers({{usageCount(all.requests), "lines translated"}, {ms, "usual time per line"}, {"$0", "free, nothing sent"}});
         if (!m.local.running.empty()) {
             char b[300];
             std::snprintf(b, sizeof(b), TF("Running: %s%s%s."), m.local.running.c_str(), m.local.device.empty() ? "" : ", ",
@@ -1942,11 +2164,13 @@ void usagePage(UiModel& m, UiActions& act) {
             note("Not loaded right now.");
         }
     }
+    gap(0.3f);
     ImGui::EndChild();
+    const float topH = ImGui::GetItemRectSize().y;
 
     // ---- the left column, bottom: what it went on
     ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + topH + gapW));
-    beginPanel("usefeatures", ImVec2(leftW, bodyH - topH - gapW), "What it went on");
+    beginPanel("usefeatures", ImVec2(leftW, std::max(em() * 8.f, bodyH - topH - gapW)), "What it went on");
     {
         const bool ai = service == kUseClaude || service == kUseGemini || service == kUseOpenAI;
         const bool eleven = service == kUseEleven;
@@ -1961,7 +2185,7 @@ void usagePage(UiModel& m, UiActions& act) {
                 if (a.letters > 0) amount += (amount.empty() ? "" : ", ") + usageShort(double(a.letters)) + " " + T("letters");
             } else if (ai) {
                 amount = usageShort(double(a.tokensIn + a.cacheRead + a.cacheWritten));
-            } else if (service == kUseLocal) {
+            } else if (service == kUseLocal || service == kUseOtherAi) {
                 char b[32];
                 std::snprintf(b, sizeof(b), TF("%.2f s"), a.requests > 0 ? double(a.workMs) / double(a.requests) / 1000.0 : 0.0);
                 amount = b;
@@ -1991,10 +2215,10 @@ void usagePage(UiModel& m, UiActions& act) {
             ImVec2 p = ImGui::GetCursorScreenPos();
             put(p.x, p.y, T("Feature"), kMuted, 0.85f, false);
             put(p.x + c1, p.y, T("Requests"), kMuted, 0.85f, true);
-            put(p.x + c2, p.y, eleven || service == kUseFish ? T("Amount") : ai ? T("Tokens in") : service == kUseLocal ? T("Usual time") : T("Letters"), kMuted, 0.85f, true);
+            put(p.x + c2, p.y, eleven || service == kUseFish ? T("Amount") : ai ? T("Tokens in") : service == kUseLocal || service == kUseOtherAi ? T("Usual time") : T("Letters"), kMuted, 0.85f, true);
             if (ai) put(p.x + w, p.y, T("Cost"), kMuted, 0.85f, true);
             p.y += em() * 1.55f;
-            const float rowH = em() * 2.45f, barH = std::max(3.f, std::floor(em() * 0.26f)), keyS = std::floor(em() * 0.6f);
+            const float rowH = em() * 2.9f, barH = std::max(4.f, std::floor(em() * 0.36f)), keyS = std::floor(em() * 0.6f);
             const bool inWindow = ImGui::IsWindowHovered();
             for (int f = 0; f < kUseFeatures; ++f) {
                 const UseAmount& a = t.by[service][f];
@@ -2012,7 +2236,7 @@ void usagePage(UiModel& m, UiActions& act) {
                 put(p.x + c1, p.y, usageCount(a.requests), kText, 0.92f, true);
                 put(p.x + c2, p.y, amountOf(a), kText, 0.92f, true);
                 if (ai) put(p.x + w, p.y, usageMoney(a.dollars), kText, 0.92f, true);
-                const float by = p.y + em() * 1.5f;
+                const float by = p.y + em() * 1.6f;
                 dl->AddRectFilled(ImVec2(p.x, by), ImVec2(p.x + w, by + barH), col(kField), barH * 0.5f);
                 if (share > 0.f) dl->AddRectFilled(ImVec2(p.x, by), ImVec2(p.x + std::max(barH, w * std::min(1.f, share)), by + barH), col(kUseFeatureColors[f]), barH * 0.5f);
                 p.y += rowH;
@@ -2055,51 +2279,15 @@ void usagePage(UiModel& m, UiActions& act) {
         if (days.empty()) {
             note(c.apiKey.empty() ? "Add your ElevenLabs key in Settings > Accounts." : "Not read yet (or this key can't read the account's usage).");
         } else {
-            double most = 1;
-            for (const ElevenDay& d : days) most = std::max(most, d.total());
             const float chartH = std::min(em() * 9.f, ImGui::GetContentRegionAvail().y * 0.5f);
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x, slot = w / float(days.size()), bw = std::min(slot * 0.55f, em() * 1.6f);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float labelH = ImGui::GetTextLineHeight();
-            for (int line = 0; line <= 2; ++line) {  // the floor of the chart, and two faint lines at half and full height
-                const float ly = p.y + labelH + chartH * (1.f - 0.5f * float(line));
-                dl->AddLine(ImVec2(p.x, ly), ImVec2(p.x + w, ly), col(ImVec4(kLine.x, kLine.y, kLine.z, line == 0 ? 1.f : 0.45f)));
-            }
-            const bool inWindow = ImGui::IsWindowHovered();
-            for (size_t i = 0; i < days.size(); ++i) {
-                const ElevenDay& d = days[i];
-                const float x = p.x + slot * float(i) + (slot - bw) * 0.5f;
-                float y = p.y + labelH + chartH;
-                const std::pair<double, ImVec4> parts[] = {{d.written, kUseFeatureColors[3]}, {d.live, rgb(0x8EC5FF)}, {d.voice, kSignal},
-                                                           {d.changer, kUseFeatureColors[1]}, {d.other, kUseFeatureColors[6]}};
-                // The day under the pointer is lit, and says what its credits went on.
-                const ImVec2 s0(p.x + slot * float(i), p.y), s1(p.x + slot * float(i + 1), p.y + labelH + chartH + em() * 1.5f);
-                const bool hotDay = inWindow && ImGui::IsMouseHoveringRect(s0, s1);
-                if (hotDay) {
-                    dl->AddRectFilled(s0, s1, col(ImVec4(kField.x, kField.y, kField.z, 0.55f)), em() * 0.4f);
-                    static const char* const kPartNames[] = {"Written down", "Live words", "Voice", "Changer", "Other"};
-                    ImGui::BeginTooltip();
-                    for (int k = 0; k < 5; ++k)
-                        if (parts[k].first > 0) ImGui::Text("%s: %s", T(kPartNames[k]), usageCount((long long)parts[k].first).c_str());
-                    if (d.total() <= 0) ImGui::TextUnformatted(T("Nothing used"));
-                    ImGui::EndTooltip();
-                }
-                int topPart = -1;
-                for (int k = 0; k < 5; ++k)
-                    if (parts[k].first > 0) topPart = k;
-                for (int k = 0; k < 5; ++k) {
-                    const float ph = float(parts[k].first / most) * chartH;
-                    if (ph <= 0) continue;
-                    dl->AddRectFilled(ImVec2(x, y - ph), ImVec2(x + bw, y), col(parts[k].second), k == topPart ? std::min(bw * 0.25f, ph) : 0.f, ImDrawFlags_RoundCornersTop);
-                    y -= ph;
-                }
-                ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.78f);
-                const std::string v = usageShort(d.total());
-                const ImVec2 vs = ImGui::CalcTextSize(v.c_str());
-                dl->AddText(ImVec2(x + (bw - vs.x) * 0.5f, y - vs.y - em() * 0.15f), col(kText), v.c_str());
+            static const ImVec4 kPartColors[] = {kUseFeatureColors[3], rgb(0x8EC5FF), kSignal, kUseFeatureColors[1], kUseFeatureColors[6]};
+            const auto part = [&](int i, int k) {
+                const ElevenDay& d = days[size_t(i)];
+                return k == 0 ? d.written : k == 1 ? d.live : k == 2 ? d.voice : k == 3 ? d.changer : d.other;
+            };
+            const auto dayName = [&](int i) {
                 char day[16] = "";
-                const std::time_t ts = std::time_t(d.start);
+                const std::time_t ts = std::time_t(days[size_t(i)].start);
                 std::tm tm{};
 #ifdef _WIN32
                 gmtime_s(&tm, &ts);
@@ -2107,11 +2295,19 @@ void usagePage(UiModel& m, UiActions& act) {
                 gmtime_r(&ts, &tm);
 #endif
                 std::strftime(day, sizeof(day), "%d.%m", &tm);
-                const ImVec2 ds = ImGui::CalcTextSize(day);
-                dl->AddText(ImVec2(x + (bw - ds.x) * 0.5f, p.y + labelH + chartH + em() * 0.3f), col(i + 1 == days.size() ? kSignal : kMuted), day);
-                ImGui::PopFont();
+                return std::string(day);
+            };
+            // The day under the pointer says what its credits went on.
+            const int hot = usageLine(int(days.size()), 5, part, kPartColors, dayName, [](double v) { return usageShort(v); }, chartH);
+            if (hot >= 0) {
+                static const char* const kPartNames[] = {"Written down", "Live words", "Voice", "Changer", "Other"};
+                ImGui::BeginTooltip();
+                ImGui::TextColored(kMuted, "%s", dayName(hot).c_str());
+                for (int k = 0; k < 5; ++k)
+                    if (part(hot, k) > 0) ImGui::Text("%s: %s", T(kPartNames[k]), usageCount((long long)part(hot, k)).c_str());
+                if (days[size_t(hot)].total() <= 0) ImGui::TextUnformatted(T("Nothing used"));
+                ImGui::EndTooltip();
             }
-            ImGui::Dummy(ImVec2(w, labelH + chartH + em() * 1.6f));
             usageKey(kUseFeatureColors[3], "Written down");
             ImGui::SameLine(0, em() * 1.2f);
             usageKey(rgb(0x8EC5FF), "Live words");
@@ -2128,8 +2324,56 @@ void usagePage(UiModel& m, UiActions& act) {
             note(b);
         }
         ImGui::EndChild();
-    } else if (service == kUseClaude || service == kUseGemini || service == kUseOpenAI) {
-        beginPanel("useright", ImVec2(rightW, bodyH), "Last requests in this session");
+    } else {
+        // Day by day, from what this PC counted: money for the services with a price, letters or lines for the others.
+        const int nDays = range == 3 ? 30 : 7;
+        const bool money = service == kUseClaude || service == kUseGemini || service == kUseOpenAI || service == kUseFish;
+        const bool letters = service == kUseDeepL || service == kUseMicrosoft;
+        beginPanel("useday", ImVec2(rightW, 0), nDays == 30 ? "Last 30 days" : "Last 7 days", true);
+        {
+            const std::vector<UseAmount> each = useEachDay(service, nDays);
+            ImVec4 color = kSignal;
+            for (const Svc& s : kSvcs)
+                if (s.use == service) color = s.color;
+            const auto at = [&](int i, int) {
+                const UseAmount& a = each[size_t(i)];
+                return money ? a.dollars : letters ? double(a.letters) : double(a.requests);
+            };
+            const auto say = [&](double v) { return money ? usageMoney(v) : usageShort(v); };
+            const auto dayName = [&](int i) {
+                char day[16] = "";
+                const std::time_t ts = std::time(nullptr) - std::time_t(nDays - 1 - i) * 86400;
+                std::tm tm{};
+#ifdef _WIN32
+                localtime_s(&tm, &ts);
+#else
+                localtime_r(&ts, &tm);
+#endif
+                std::strftime(day, sizeof(day), "%d.%m", &tm);
+                return std::string(day);
+            };
+            const auto withUnit = [&](double v) {
+                return money ? usageMoney(v) : letters ? usageShort(v) + " " + T("letters") : usageCount((long long)v) + " " + T("lines");
+            };
+            const int hot = usageLine(nDays, 1, at, &color, dayName, say, std::min(em() * 6.5f, bodyH * 0.28f));
+            if (hot >= 0) {
+                ImGui::BeginTooltip();
+                ImGui::TextColored(kMuted, "%s", dayName(hot).c_str());
+                ImGui::TextUnformatted(at(hot, 0) > 0 ? withUnit(at(hot, 0)).c_str() : T("Nothing used"));
+                ImGui::EndTooltip();
+            }
+            double sum = 0;
+            for (int i = 0; i < nDays; ++i) sum += at(i, 0);
+            char b[200];
+            std::snprintf(b, sizeof(b), TF("%s in these %d days, as counted on this PC."), withUnit(sum).c_str(), nDays);
+            note(b);
+        }
+        ImGui::EndChild();
+        const float usedH = ImGui::GetItemRectSize().y + em() * 0.8f;
+        ImGui::SetCursorScreenPos(ImVec2(top.x + leftW + gapW, top.y + usedH));
+        const float restH = std::max(em() * 6.f, bodyH - usedH);
+        if (service == kUseClaude || service == kUseGemini || service == kUseOpenAI) {
+        beginPanel("useright", ImVec2(rightW, restH), "Last requests in this session");
         const std::vector<UseRecent> recent = useRecent(service);
         if (recent.empty()) {
             note("None yet in this session.");
@@ -2174,7 +2418,7 @@ void usagePage(UiModel& m, UiActions& act) {
         note("Only counts and times are kept, never what anyone said.");
         ImGui::EndChild();
     } else {
-        beginPanel("useright", ImVec2(rightW, bodyH), "Worth knowing");
+        beginPanel("useright", ImVec2(rightW, restH), "Worth knowing");
         if (service == kUseDeepL)
             note("DeepL is accurate, with textbook wording. With an AI as the translation service, it's the backup for lines the AI "
                  "takes too long for, and it translates your \"Words for DeepL\". The free plan has 500,000 letters a month.");
@@ -2185,13 +2429,17 @@ void usagePage(UiModel& m, UiActions& act) {
             note("Fish Audio hears and speaks when it's the mode in use (the switch at the top left). Speaking is $15 for a million bytes of "
                  "text and hearing $0.36 for an hour of sound, taken from a balance you top up on fish.audio. It has no voice changer and no "
                  "transcription while you talk; those stay with ElevenLabs.");
+        else if (service == kUseOtherAi)
+            note("The AI service you added by its address. It bills your own account at its own prices, which CIMA Box can't see: "
+                 "lines are counted here, not money, and the spending limits don't cover it. Its own site shows what it cost.");
         else
             note("Free and private: nothing leaves this PC. It uses your graphics card's memory, so a game that needs it can push part "
                  "of the model to the processor, and lines take longer. The log says when that happens.");
         gap(0.5f);
-        const std::string role = service == kUseFish ? std::string() : usageRole(c, service == kUseDeepL ? kDeepL : service == kUseMicrosoft ? kMicrosoft : kLocal);
+        const std::string role = service == kUseFish ? std::string() : usageRole(c, service == kUseDeepL ? kDeepL : service == kUseMicrosoft ? kMicrosoft : service == kUseOtherAi ? kOtherAi : kLocal);
         if (!role.empty()) note(role);
         ImGui::EndChild();
+        }
     }
     (void)act;
 }

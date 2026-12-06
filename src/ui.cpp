@@ -16,6 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <future>
+#include <memory>
 
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
@@ -787,6 +790,151 @@ void localModels(Settings& c);
 // say can go to a cheaper service than your own voice (or the other way round).
 extern UiModel* gUi;  // the frame's model (set in uiDraw)
 bool moreRow(const char* id, const char* label, const char* inside);
+// More AI translation services, for where Claude, Gemini and OpenAI can't be reached (mainland China, for
+// example). Each is picked by name and needs only its key: its address and a quick model come with it.
+// (Addresses and model names are from each provider's own API pages.)
+struct OtherAiPreset { const char* name; const char* url; const char* model; const char* what; const char* site; };
+static const OtherAiPreset kOtherAiPresets[] = {
+    {"GLM (Zhipu)", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", "Has free models, such as glm-4.7-flash. Its newer ones are paid.", "bigmodel.cn"},
+    {"DeepSeek", "https://api.deepseek.com", "deepseek-flash", "Paid, at a low price. deepseek-flash is its quick model.", "platform.deepseek.com"},
+    {"Qwen (Alibaba Cloud)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash", "Paid, at a low price. qwen3.8-flash is its quick model.", "bailian.console.aliyun.com"},
+    {"SiliconFlow", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3.2", "Models from many makers under one key.", "cloud.siliconflow.cn"},
+    {"Kimi (Moonshot)", "https://api.moonshot.cn/v1", "kimi-k3", "Paid. Its current models think before they answer, so a line can take longer than the time limit.", "platform.kimi.com"},
+};
+const OtherAiPreset* otherAiPreset(const Settings& c) {
+    for (const OtherAiPreset& p : kOtherAiPresets)
+        if (c.otherProvider == p.name) return &p;
+    return nullptr;
+}
+// Picking one: its address and its quick model come with it. nullptr: a service of your own, by its address.
+void otherAiUse(Settings& c, const OtherAiPreset* p) {
+    const std::string id = p ? p->name : "custom";
+    if (c.otherProvider == id) return;
+    c.otherProvider = id;
+    c.otherUrl = p ? p->url : "";
+    c.otherModel = p ? p->model : "";
+}
+
+// The key check and the model list run in the background; what they found is kept here.
+struct OtherAiJob {
+    std::future<std::pair<bool, std::string>> job;
+    std::shared_ptr<std::vector<std::string>> found = std::make_shared<std::vector<std::string>>();
+    std::vector<std::string> models;
+    std::string result, forProvider;
+    bool good = false;
+};
+static OtherAiJob gOtherAi;
+std::string dots();
+
+// "Check key" and what it found, for the service in use.
+void otherAiCheck(Settings& c) {
+    OtherAiJob& o = gOtherAi;
+    if (o.forProvider != c.otherProvider && !o.job.valid()) {  // another service: what the last check found isn't about this one
+        o.forProvider = c.otherProvider;
+        o.result.clear();
+        o.models.clear();
+    }
+    if (o.job.valid() && o.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto r = o.job.get();
+        o.good = r.first;
+        o.result = r.second;
+        if (!o.found->empty()) o.models = *o.found;
+    }
+    const std::string key = c.otherKey();
+    ImGui::PushID("othercheck");
+    ImGui::BeginDisabled(o.job.valid() || c.otherUrl.empty() || c.otherModel.empty() || key.find_first_not_of(" \t\r\n") == std::string::npos);
+    if (button("Check key", true)) {
+        o.found->clear();
+        o.job = std::async(std::launch::async, [url = c.otherUrl, key, model = c.otherModel] {
+            std::string msg;
+            const bool ok = checkOtherAi(url, key, model, msg);
+            return std::make_pair(ok, msg);
+        });
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    if (o.job.valid()) note(std::string(T("Checking")) + dots(), kBusy);
+    else if (!o.result.empty()) note(T(o.result), o.good ? kVoices[2] : kDanger);
+}
+
+// The parts most people never touch: the address, the key again (to replace it), and the model.
+void otherAiAdvanced(Settings& c, bool show) {
+    OtherAiJob& o = gOtherAi;
+    ImGui::PushID("otheradv");
+    fieldLabel("Address");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##otherurl", "https://", &c.otherUrl);
+    if (c.otherProvider.rfind("Qwen", 0) == 0)
+        note("Alibaba Cloud gives newer accounts an address of their own, and a key only works in the region it was made in. If "
+             "this one is refused, paste the address from your Model Studio page instead.");
+    fieldLabel("Other AI key");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputTextWithHint("##otherkey", T("Paste it here"), &c.otherKeys[c.otherProvider], show ? 0 : ImGuiInputTextFlags_Password)) o.result.clear();
+    fieldLabel("Other AI model");
+    const float loadW = std::max(em() * 7.f, ImGui::CalcTextSize(T("Load models")).x + em() * 1.6f);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - loadW - ImGui::GetStyle().ItemSpacing.x);
+    if (o.models.empty()) {
+        ImGui::InputTextWithHint("##othermodel", T("Its name, as the service writes it"), &c.otherModel);
+    } else if (ImGui::BeginCombo("##othermodelpick", c.otherModel.empty() ? T("Pick a model") : c.otherModel.c_str())) {
+        for (const std::string& id : o.models)
+            if (ImGui::Selectable(id.c_str(), id == c.otherModel)) c.otherModel = id;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(o.job.valid() || c.otherUrl.empty() || c.otherKey().find_first_not_of(" \t\r\n") == std::string::npos);
+    if (button("Load models", false, loadW)) {
+        o.found->clear();
+        o.job = std::async(std::launch::async, [url = c.otherUrl, key = c.otherKey(), into = o.found] {
+            std::string msg;
+            const bool ok = otherAiModels(url, key, *into, msg);
+            return std::make_pair(ok, msg);
+        });
+    }
+    ImGui::EndDisabled();
+    note("Pick a quick model, not a reasoning one: a model that thinks first takes longer than the time limit, and the line then "
+         "goes to your backup translator.");
+    ImGui::PopID();
+}
+
+// Where a provider's key comes from, in one line.
+void otherAiWhere(const OtherAiPreset& p) {
+    char b[240];
+    std::snprintf(b, sizeof(b), TF("Make a key at %s, then paste it here."), p.site);
+    note(b);
+}
+
+// The setup's version: pick a provider, paste its key, check it.
+bool providerLogo(ImDrawList* dl, int logo, ImVec2 c, float size);
+void otherAiSimple(Settings& c, bool show) {
+    if (!otherAiPreset(c)) otherAiUse(c, &kOtherAiPresets[0]);
+    const OtherAiPreset& p = *otherAiPreset(c);
+    ImGui::PushID("othersimple");
+    fieldLabel("Provider");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##otherpreset", p.name, ImGuiComboFlags_HeightLarge)) {
+        static const int kPresetLogo[] = {kLogoGlm, kLogoDeepSeek, kLogoQwen, kLogoSiliconFlow, kLogoKimi};
+        for (const OtherAiPreset& q : kOtherAiPresets) {
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const size_t n = size_t(&q - kOtherAiPresets);
+            const float side = ImGui::GetTextLineHeight();
+            const bool logo = n < 5 && providerLogo(ImGui::GetWindowDrawList(), kPresetLogo[n], ImVec2(at.x + side * 0.5f, at.y + side * 0.5f), side);
+            if (ImGui::Selectable(((logo ? "      " : "") + std::string(q.name) + "###" + q.name).c_str(), &q == &p)) otherAiUse(c, &q);
+            ImGui::SameLine();
+            ImGui::TextColored(kMuted, "  %s", T(q.what));
+        }
+        ImGui::EndCombo();
+    }
+    note(p.what);
+    char label[120];
+    std::snprintf(label, sizeof(label), TF("%s API key"), p.name);
+    fieldLabel(label);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputTextWithHint("##key", T("Paste it here"), &c.otherKeys[c.otherProvider], show ? 0 : ImGuiInputTextFlags_Password)) gOtherAi.result.clear();
+    otherAiWhere(p);
+    ImGui::PopID();
+    otherAiCheck(c);
+}
+
 void translationService(Settings& c, bool forCaptions) {
     fieldLabel("Translation service");
     // On Listen, -1 is "the same as My voice and Text".
@@ -808,10 +956,14 @@ void translationService(Settings& c, bool forCaptions) {
         const Choice* cur = first;
         for (const Choice* ch = first; ch != end; ++ch)
             if (ch->service == pick) cur = ch;
-        std::string shown = T(cur->name);
-        if (cur->service < 0) {  // "Same as My voice and Text (Claude)"
+        // (The services below the list's own: each by its name, or "Another AI service" for an address of your own.)
+        const OtherAiPreset* preset = otherAiPreset(c);
+        const std::string otherName = preset ? preset->name : T("Another AI service");
+        std::string shown = pick == kOtherAi ? otherName : T(cur->name);
+        if (pick < 0) {  // "Same as My voice and Text (Claude)"
             for (const Choice* ch = kChoices + 1; ch != end; ++ch)
                 if (ch->service == c.translateService) shown += std::string(" (") + T(ch->name) + ")";
+            if (c.translateService == kOtherAi) shown += " (" + otherName + ")";
         }
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##service", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
@@ -823,6 +975,23 @@ void translationService(Settings& c, bool forCaptions) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddText(ImVec2(at.x + em() * 0.3f, at.y + em() * 0.1f), col(ch->service == pick ? kSignal : kText), T(ch->name));
                 dl->AddText(ImVec2(at.x + em() * 0.3f, at.y + em() * 0.15f + ImGui::GetTextLineHeight()), col(kMuted), T(ch->what));
+                ImGui::PopID();
+            }
+            // More AI services, each by its name: for where the ones above can't be reached. Last, an address of your own.
+            const int presets = int(sizeof(kOtherAiPresets) / sizeof(*kOtherAiPresets));
+            for (int i = 0; i <= presets; ++i) {
+                const OtherAiPreset* p = i < presets ? &kOtherAiPresets[i] : nullptr;
+                const bool sel = pick == kOtherAi && (p ? preset == p : c.otherProvider == "custom");
+                ImGui::PushID(100 + i);
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                if (ImGui::Selectable("##pick", sel, 0, ImVec2(0, rowH))) {
+                    pick = kOtherAi;
+                    otherAiUse(c, p);
+                }
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddText(ImVec2(at.x + em() * 0.3f, at.y + em() * 0.1f), col(sel ? kSignal : kText), p ? p->name : T("Another AI service"));
+                dl->AddText(ImVec2(at.x + em() * 0.3f, at.y + em() * 0.15f + ImGui::GetTextLineHeight()), col(kMuted),
+                            T(p ? p->what : "Any service with an OpenAI-style address. For advanced use."));
                 ImGui::PopID();
             }
             ImGui::EndCombo();
@@ -839,13 +1008,17 @@ void translationService(Settings& c, bool forCaptions) {
                      : svc == kClaude ? &c.claudeKey
                      : svc == kGemini ? &c.geminiKey
                      : svc == kOpenAI ? &c.openaiKey
+                     : svc == kOtherAi && otherAiPreset(c) ? &c.otherKeys[c.otherProvider]
                                                      : nullptr;
     if (key && key->empty()) {
         // One field per service: with a shared ID, a key being typed when the service changed could
         // land in the wrong service's key.
         ImGui::PushID(svc);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##servicekey", svc == kDeepL    ? T("Paste your DeepL API key")
+        char otherHint[200] = "";
+        if (svc == kOtherAi) std::snprintf(otherHint, sizeof(otherHint), TF("Paste your %s API key (%s)"), otherAiPreset(c)->name, otherAiPreset(c)->site);
+        ImGui::InputTextWithHint("##servicekey", svc == kOtherAi  ? otherHint
+                                                 : svc == kDeepL    ? T("Paste your DeepL API key")
                                                  : svc == kMicrosoft ? T("Paste your Microsoft Translator key (Azure)")
                                                  : svc == kClaude ? T("Paste your Claude API key (console.anthropic.com)")
                                                  : svc == kOpenAI ? T("Paste your OpenAI API key (platform.openai.com)")
@@ -864,6 +1037,18 @@ void translationService(Settings& c, bool forCaptions) {
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputTextWithHint("##msregion2", T("Region, only if Azure shows one (like westus)"), &c.msRegion);
         }
+    } else if (svc == kOtherAi) {
+        if (const OtherAiPreset* p = otherAiPreset(c)) {  // its key, and that's it: the address and the model come with it
+            note(p->what);
+            otherAiCheck(c);
+            if (moreRow("##otheradv", "Model and address", "Change the model, or use the address your account was given")) otherAiAdvanced(c, gUi && gUi->showKey);
+        } else {
+            if (c.otherProvider != "custom") otherAiUse(c, nullptr);
+            note("Any AI service with an OpenAI-style address. Fill in its address, key and model.");
+            otherAiAdvanced(c, gUi && gUi->showKey);
+            otherAiCheck(c);
+        }
+        note("The service bills your own account. CIMA Box can't see its prices, so the Usage page counts its lines, not money.");
     } else if (svc == kLocal) {
         note("An AI that runs on this PC: free, private, no key, and it works offline once downloaded.");
         localModels(c);
@@ -994,6 +1179,7 @@ void translationService(Settings& c, bool forCaptions) {
         note("A local model gets at least 5 seconds: its first lines are slow, then it speeds up.");
         return;
     }
+    if (c.translateService == kOtherAi) return;  // its model is picked above too
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
     const bool open = ImGui::TreeNodeEx(T(forCaptions ? "AI model##listenmodel" : "AI model##voicemodel"),
@@ -1114,6 +1300,27 @@ void beginPanel(const char* id, ImVec2 size, const char* title, bool fitHeight =
     cardTitle(title);
     if (glow) jumpGlow(ImGui::GetItemRectMin(), ImVec2(ImGui::GetItemRectMin().x + ImGui::GetContentRegionAvail().x, ImGui::GetItemRectMax().y));
     gap(0.4f);
+}
+
+// "Chatbox only, no voice": on switches the chatbox on with it, showing the translation and your own words.
+void setChatOnly(Settings& c, bool on) {
+    c.chatOnly = on;
+    if (!on) return;
+    c.chatbox = true;
+    if (c.chatboxShow == kShowSaid) c.chatboxShow = kShowBoth;
+}
+
+constexpr int kIconLogo = 1000;  // a setup card's icon: kIconLogo + a ProviderLogo shows that provider's logo
+
+// A provider's logo as a rounded square of side `size`, centred on `c`. False when it isn't there (draw a symbol instead).
+bool providerLogo(ImDrawList* dl, int logo, ImVec2 c, float size) {
+    if (logo < 0 || logo >= kProviderLogoCount) return false;
+    const uint64_t tex = gProviderLogoTex[logo][size < em() * 1.8f ? 1 : 0];
+    if (!tex) return false;
+    const float h = std::floor(size * 0.5f);
+    dl->AddImageRounded(ImTextureRef(ImTextureID(tex)), ImVec2(std::floor(c.x) - h, std::floor(c.y) - h), ImVec2(std::floor(c.x) + h, std::floor(c.y) + h),
+                        ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, size * 0.24f);
+    return true;
 }
 
 // A smaller heading inside a panel, with a little room above it.
@@ -1471,6 +1678,13 @@ void outputPanel(UiModel& m, UiActions& act) {
 
     gap(0.3f);
     toggleRow("Show in VRChat chatbox", &c.chatbox);
+    if (c.engine != kVoiceChanger) {  // (Changer has no text of its own: there the voice is the point)
+        bool only = c.chatbox && c.chatOnly;
+        if (toggleRow("Chatbox only, no voice", &only)) setChatOnly(c, only);
+        note(only ? "Your words are written down, translated and shown above your avatar; the new voice stays silent, so nothing is spent on speaking. "
+                    "People hear your own voice as it is."
+                  : "Translate what you say into the chatbox and keep talking in your own voice.");
+    }
     if (c.chatbox) {
         static const char* const kShow[] = {"What I said", "Spoken as", "Both", "My own"};
         segmented("##chatboxshow", kShow, 4, &c.chatboxShow);
@@ -1557,6 +1771,7 @@ const ServiceStatus* troubleInUse(const UiModel& m) {
     const char* translator = m.cfg.translateService == kClaude   ? "Claude"
                            : m.cfg.translateService == kGemini   ? "Gemini"
                            : m.cfg.translateService == kOpenAI   ? "OpenAI"
+                           : m.cfg.translateService == kOtherAi  ? ""
                            : !m.cfg.deeplKey.empty()             ? "DeepL"
                                                                  : "";
     for (const ServiceStatus& st : m.services)
@@ -1686,19 +1901,20 @@ const Findable kFindables[] = {
     {"Pass my mic through when off", kPageVoice, "Where it goes", "passthrough real voice off", TOGGLE(passthrough)},
     {"Match my mic", kPageVoice, "Where it goes", "mic tone level sound like my mic", TOGGLE(matchMic)},
     {"Show in VRChat chatbox", kPageVoice, "Where it goes", "chatbox osc vrchat text bubble", TOGGLE(chatbox)},
+    {"Chatbox only, no voice", kPageVoice, "Where it goes", "chatbox text only silent mute no voice translate subtitles above head save credits", TOGGLE(chatOnly)},
     // Text
     {"Say it out loud", kPageText, "Voice", "typed text speak", TOGGLE(textSpeak)},
     // Listen
     {"Listen to", kPageListen, "Source", "source app game speakers capture", nullptr},
-    {"Translate into", kPageListen, "Source", "captions language my language", nullptr},
-    {"They speak", kPageListen, "Source", "their language detect", nullptr},
-    {"Only this language", kPageListen, "Source", "only one language isolate filter ignore other languages", nullptr},
-    {"Tell speakers apart", kPageListen, "Source", "speakers who", TOGGLE(listen.tellApart)},
-    {"Show the original words", kPageListen, "Source", "original text", TOGGLE(listen.showOriginal)},
-    {"Skip speech in my language", kPageListen, "Source", "skip ignore my language", TOGGLE(listen.onlyOtherLanguages)},
-    {"Skip sounds that aren't a voice", kPageListen, "Source", "voice detection noise door music footsteps picks up too much", TOGGLE(listen.skipNoVoice)},
-    {"Clean noisy phrases (trial)", kPageListen, "Source", "noise removal denoise clean sanitize hiss fan hum", TOGGLE(listen.cleanWords)},
-    {"Send to VRChat chatbox", kPageListen, "Source", "chatbox osc captions", TOGGLE(listen.chatbox)},
+    {"Translate into", kPageListen, "Translation", "captions language my language", nullptr},
+    {"They speak", kPageListen, "Translation", "their language detect", nullptr},
+    {"Only this language", kPageListen, "Translation", "only one language isolate filter ignore other languages", nullptr},
+    {"Tell speakers apart", kPageListen, "Captions", "speakers who", TOGGLE(listen.tellApart)},
+    {"Show the original words", kPageListen, "Captions", "original text", TOGGLE(listen.showOriginal)},
+    {"Skip speech in my language", kPageListen, "Captions", "skip ignore my language", TOGGLE(listen.onlyOtherLanguages)},
+    {"Skip sounds that aren't a voice", kPageListen, "Captions", "voice detection noise door music footsteps picks up too much", TOGGLE(listen.skipNoVoice)},
+    {"Clean noisy phrases (trial)", kPageListen, "Captions", "noise removal denoise clean sanitize hiss fan hum", TOGGLE(listen.cleanWords)},
+    {"Send to VRChat chatbox", kPageListen, "Captions", "chatbox osc captions", TOGGLE(listen.chatbox)},
     // VR
     {"Reset VR captions", kPageVR, "Placement", "vr captions stuck frozen not updating stopped reset reconnect", nullptr},
     {"Where", kPageVR, "Placement", "vr panel position head hand fixed", nullptr},
@@ -1709,7 +1925,7 @@ const Findable kFindables[] = {
     // Features
     {"Add a voice by its ID", kPageVoice, "Voice and language", "fish audio voice id add name custom link address library", nullptr},
     {"VRChat chatbox", kPageFeatures, "Talking", "chatbox osc typing dots sound prefix suffix emoji port clear parts test message", nullptr},
-    {"Unload everything and close", kPageSettings, "About", "failsafe panic free memory vram unload models close quit stuck frozen", nullptr},
+    {"Unload everything and close", kPageSettings, "General", "failsafe panic free memory vram unload models close quit stuck frozen", nullptr},
     {"Cancel before it's spoken", kPageFeatures, "Talking", "preview stop cancel wait", nullptr},
     {"Answer in their language", kPageFeatures, "Talking", "auto target reply their language", TOGGLE(fx.answerTheirs)},
     {"Languages", kPageFeatures, "Talking", "languages i speak around me detect", nullptr},
@@ -1736,18 +1952,18 @@ const Findable kFindables[] = {
     {"Keep a history", kPageFeatures, "Handy", "history log save conversation", TOGGLE(fx.keepHistory)},
     {"Profiles", kPageFeatures, "Handy", "profile save setup load share code", nullptr},
     // Settings
-    {"App language", kPageSettings, "App language", "language interface ui translate app", nullptr},
-    {"Look", kPageSettings, "App language", "look theme colors colour dark design appearance background picture wallpaper font size", nullptr},
+    {"App language", kPageSettings, "General", "language interface ui translate app", nullptr},
+    {"Look", kPageSettings, "Look", "look theme colors colour dark design appearance background picture wallpaper font size", nullptr},
     {"Text size", kPageSettings, "Look", "font size bigger smaller text readable zoom", nullptr},
     {"Colors", kPageSettings, "Look", "theme colour accent midnight forest rose", nullptr},
     {"Background picture", kPageSettings, "Look", "wallpaper photo image background", nullptr},
-    {"About", kPageSettings, "App language", "version setup tutorial report problem log costs", nullptr},
+    {"About", kPageSettings, "Updates and help", "version setup tutorial report problem log costs", nullptr},
     {"Accounts", kPageSettings, "Accounts", "api key elevenlabs deepl claude gemini openai", nullptr},
     {"Spending limit", kPageSettings, "Accounts", "spend money credits tokens limit cost budget", nullptr},
     {"Push to talk", kPageSettings, "Hotkeys", "hotkey key ptt", nullptr},
-    {"Updates", kPageSettings, "Hotkeys", "update version new", nullptr},
-    {"Check when CIMA Box starts", kPageSettings, "Hotkeys", "update automatically", TOGGLE(checkUpdates)},
-    {"Service status", kPageSettings, "Hotkeys", "status outage down working", nullptr},
+    {"Updates", kPageSettings, "Updates and help", "update version new", nullptr},
+    {"Check when CIMA Box starts", kPageSettings, "Updates and help", "update automatically", TOGGLE(checkUpdates)},
+    {"Service status", kPageSettings, "Updates and help", "status outage down working", nullptr},
     // ---- everything else with a label, so nothing is out of reach of the search
     // My voice: translation
     {"Show what my translated line means", kPageVoice, "Voice and language", "which means check back translate meaning verify they heard what did it say wrong line", TOGGLE(showMeaning)},
@@ -1783,9 +1999,9 @@ const Findable kFindables[] = {
     {"Audio quality", kPageVoice, "Where it goes", "audio quality bitrate sample rate format", nullptr},
     {"Amount", kPageVoice, "Where it goes", "match my microphone amount blend room tone", nullptr, "Match my microphone: amount"},
     // Listen
-    {"In a crowd, caption", kPageListen, "Source", "crowd many people several talking at once nearby in front facing focus loudest closest everyone busy world", nullptr},
-    {"Captions appear", kPageListen, "Source", "pace sooner balanced fuller speed slow fast split sentences delay", nullptr},
-    {"Caption size", kPageListen, "Source", "caption text size bigger smaller font", nullptr},
+    {"In a crowd, caption", kPageListen, "Captions", "crowd many people several talking at once nearby in front facing focus loudest closest everyone busy world", nullptr},
+    {"Captions appear", kPageListen, "Captions", "pace sooner balanced fuller speed slow fast split sentences delay", nullptr},
+    {"Caption size", kPageListen, "Captions", "caption text size bigger smaller font", nullptr},
     // VR
     {"Distance", kPageVR, "Placement", "vr captions distance far near", nullptr, "VR captions: distance"},
     {"Height", kPageVR, "Placement", "vr captions height up down", nullptr, "VR captions: height"},
@@ -1800,7 +2016,7 @@ const Findable kFindables[] = {
     {"Overall opacity", kPageVR, "Look", "vr captions opacity see through transparent", nullptr},
     // Settings
     {"Picture strength", kPageSettings, "Look", "background picture image wallpaper strength", nullptr},
-    {"Save settings in", kPageSettings, "Look", "settings file location folder portable appdata", nullptr},
+    {"Save settings in", kPageSettings, "General", "settings file location folder portable appdata", nullptr},
     {"Show keys", kPageSettings, "Accounts", "show api keys reveal hide", nullptr},
     {"Warn me about spending", kPageSettings, "Accounts", "spending limit warn money cost credits budget", TOGGLE(spendWarn)},
     {"ElevenLabs credits per session", kPageSettings, "Accounts", "spending limit elevenlabs credits session cost", nullptr},
@@ -1809,9 +2025,11 @@ const Findable kFindables[] = {
     {"DeepL letters per session", kPageSettings, "Accounts", "spending limit deepl letters characters cost session", nullptr},
     {"Microsoft letters per session", kPageSettings, "Accounts", "spending limit microsoft azure letters characters cost session", nullptr},
     {"Stop talking and listening at the limit", kPageSettings, "Accounts", "spending limit stop cut off", TOGGLE(spendStop)},
+    {"Switch Listen off when I'm away", kPageSettings, "Accounts", "still listening there away idle afk forgot left on credits save auto off", nullptr},
+    {"Tell them apart on this PC", kPageListen, "Captions", "speakers who local twice credits save", TOGGLE(listen.apartHere)},
     {"Next \"Talking to\"", kPageSettings, "Hotkeys", "hotkey talking to listener gender switch key", nullptr},
-    {"You", kPageSettings, "Hotkeys", "your gender speaker me", nullptr},
-    {"Go back to an earlier version", kPageSettings, "Hotkeys", "older version downgrade revert previous roll back update broke", nullptr},
+    {"You", kPageSettings, "General", "your gender speaker me", nullptr},
+    {"Go back to an earlier version", kPageSettings, "Updates and help", "older version downgrade revert previous roll back update broke", nullptr},
     // Text
     {"I type in", kPageText, "Voice", "typing language text page i type in", nullptr},
     // Features
@@ -1821,6 +2039,8 @@ const Findable kFindables[] = {
     {"Languages around me", kPageFeatures, "Talking", "their languages misheard wrong language detect listen", nullptr},
     {"Hold for my real voice", kPageFeatures, "Talking", "hotkey real voice bypass hold key", nullptr},
     {"Stop speaking", kPageFeatures, "Talking", "hotkey stop speaking cancel voice key", nullptr},
+    {"More AI services", kPageSettings, "Accounts", "other ai china chinese deepseek qwen alibaba glm zhipu kimi moonshot openai compatible custom address api key region blocked", nullptr},
+    {"Turn Listen on and off", kPageListen, "Source", "hotkey key bind keybind toggle listen captions switch shortcut", nullptr},
     {"Watch a chat box", kPageFeatures, "Hearing and reading", "screen translation chat box watch automatic", nullptr},
     {"Watch for new lines", kPageFeatures, "Hearing and reading", "screen translation watch chat new lines automatic", TOGGLE(screen.watch)},
     {"Look every", kPageFeatures, "Hearing and reading", "screen translation how often seconds interval", nullptr},
@@ -1859,6 +2079,21 @@ bool section(const char* id, const char* title, const char* inside) {
         return true;
     }
     return moreRow(id, title, inside);
+}
+
+// A page's groups as tabs, so one group shows at a time. "Find a setting" opens the tab its setting is on:
+// a setting's group in kFindables is the name of its tab.
+void pageTabs(const char* id, int page, const char* const* names, int count, int& tab, float width = 0.f) {
+    static const int forTest = std::getenv("CIMA_TEST_TAB") ? std::atoi(std::getenv("CIMA_TEST_TAB")) : -1;  // (for tests: a picture of one tab)
+    if (forTest >= 0 && forTest < count) tab = forTest;
+    if (!gJump.want.empty())
+        for (const Findable& f : kFindables)
+            if (f.page == page && gJump.want == f.label)
+                for (int i = 0; i < count; ++i)
+                    if (std::strcmp(f.section, names[i]) == 0) tab = i;
+    tab = std::max(0, std::min(count - 1, tab));
+    segmented(id, names, count, &tab, width);
+    gap(0.5f);
 }
 
 // Go to a setting by its label, as if picked in "Find a setting".
@@ -2964,7 +3199,11 @@ void appCombo(UiModel& m, UiActions& act) { appCombo(m, act, m.cfg.listen.app); 
 void listenSourcePanel(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     ListenSettings& l = c.listen;
+    static const char* const kTabs[] = {"Source", "Translation", "Captions"};
+    static int tab = 0;
+    pageTabs("##listentab", kPageListen, kTabs, 3, tab);
 
+    if (tab == 0) {
     {   // Who writes down what is heard. Listen can use another service than your own voice does.
         static const char* const kWho[] = {"Same as my voice", "ElevenLabs", "Fish Audio", "This PC"};
         l.hearWith = std::max(0, std::min(3, l.hearWith));
@@ -2996,9 +3235,13 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
     meter(m.listen.levelDb, m.listenMeterDb, l.thresholdDb, m.listen.hearing, true);
     sliderF("Opens above", &l.thresholdDb, -70.f, 0.f, "%.0f dB");
     note("Set the marker above the game's background sound and below the voices.");
-
-    gap(0.9f);
-    cardTitle("Translation");
+    fieldLabel("Turn Listen on and off");
+    keyBinder(m, 15, c.fx.listenKey);
+    note(kGlobalHotkey ? "A key for it: one press switches Listen on, the next switches it off. Works while a game has focus."
+                       : "A key for it: one press switches Listen on, the next switches it off.");
+    return;
+    }
+    if (tab == 1) {
     fieldLabel("They speak");
     languageCombo("##listenfrom", l.fromLang, true);
     if (!l.fromLang.empty()) {
@@ -3010,8 +3253,8 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
     fieldLabel("Translate into");
     languageCombo("##listento", l.toLang, false);
     translationService(c, true);
-
-    if (!moreRow("##morelisten", "More caption settings", "Who gets captions in a crowd, when they appear, what to skip, chatbox, size")) return;
+    return;
+    }
     fieldLabel("In a crowd, caption");
     static const char* const kFocus[] = {"Everyone", "Nearby", "In front"};
     segmented("##focus", kFocus, 3, &l.focus);
@@ -3027,8 +3270,20 @@ void listenSourcePanel(UiModel& m, UiActions& act) {
          : l.pace == kPaceFull ? "Waits for whole sentences. Best wording, a few seconds later."
                                : "Splits at natural pauses.");
     if (c.runMode != kModeLocal || m.hearPack.stage[kHearApart] == kHearInstalled) toggleRow("Tell speakers apart", &l.tellApart);  // Local Voice: once its download is there
-    if (l.tellApart && c.fx.liveCaptions && (l.hearWith == 1 || (l.hearWith == 0 && c.runMode == kModeEleven)))
-        note("Costs more with \"Captions while they talk\" on: each phrase is then sent to ElevenLabs twice, once live and once to tell who said what.", kBusy);
+    const bool twice = l.tellApart && c.fx.liveCaptions && (l.hearWith == 1 || (l.hearWith == 0 && c.runMode == kModeEleven));
+    if (twice) {
+        toggleRow("Tell them apart on this PC", &l.apartHere);
+        const bool have = m.hearPack.installed() && m.hearPack.stage[kHearApart] == kHearInstalled;
+        if (!l.apartHere) {
+            note("Costs more with \"Captions while they talk\" on: each phrase is then sent to ElevenLabs twice, once live and once to tell who said what. "
+                 "Telling them apart on this PC sends it once.", kBusy);
+        } else if (have) {
+            note("Each phrase is sent to ElevenLabs once, and this PC works out who said what. A phrase under 2.5 seconds counts as one speaker.");
+        } else {
+            note("Needs two downloads on the Local Voice page: a hearing model and \"Speaker labels\". Until they are there, ElevenLabs tells them apart as before.", kBusy);
+            if (button("Open the downloads", false, em() * 14.f)) c.page = kPageLocal;
+        }
+    }
     toggleRow("Show the original words", &l.showOriginal);
     toggleRow("Skip speech in my language", &l.onlyOtherLanguages);
     toggleRow("Skip sounds that aren't a voice", &l.skipNoVoice);
@@ -3212,7 +3467,7 @@ void listenPage(UiModel& m, UiActions& act) {
     const float colW = std::floor((avail.x - gapW * 2) / 3.f);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
 
-    beginPanel("listensource", ImVec2(colW, avail.y), "Source");
+    beginPanel("listensource", ImVec2(colW, avail.y), "Listen settings");
     listenSourcePanel(m, act);
     extrasFor(m, {"Captions while they talk", "Caption options", "Hear them in my ear", "Caption window over the game", "Screen translation", "Languages", "Keep a history"});
     ImGui::EndChild();
@@ -3446,11 +3701,19 @@ void apiKeyField(const char* label, const char* id, std::string& key, bool show,
 
 void settingsPage(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
+    enum { kSetGeneral = 0, kSetLook, kSetAccounts, kSetHotkeys, kSetUpdates };
+    static const char* const kTabs[] = {"General", "Look", "Accounts", "Hotkeys", "Updates and help"};
+    static int tab = kSetGeneral;
+    if (m.scrollToSpend) tab = kSetAccounts;  // came from "Change limit"
+    pageTabs("##settingstab", kPageSettings, kTabs, 5, tab, std::min(ImGui::GetContentRegionAvail().x, em() * 44.f));
+
     const float gapW = em() * 1.6f;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float colW = std::floor((avail.x - gapW * 2) / 3.f);
+    const float colW = std::floor(std::min(avail.x - gapW, em() * 84.f) * 0.5f);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const auto second = [&] { ImGui::SetCursorScreenPos(ImVec2(origin.x + colW + gapW, origin.y)); };
 
+    if (tab == kSetGeneral) {
     beginPanel("setapp", ImVec2(colW, avail.y), "App language");
     note("The language of these menus. Translations, captions and voices have their own language settings.");
     gap(0.2f);
@@ -3473,7 +3736,37 @@ void settingsPage(UiModel& m, UiActions& act) {
         if (segmented("##viewmode", kViews, 2, &v)) c.showAll = v == 1;
         note(c.showAll ? "Every option on every page." : "The options most people use. The rest are behind \"More\" rows and \"+\" cards.");
     }
-    if (section("##look", "Look", "Text size, colors, background picture")) {
+    ImGui::EndChild();
+    second();
+    beginPanel("setyou", ImVec2(colW, avail.y), "You");
+    fieldLabel("I am");
+    static const char* const kMe[] = {"Not set", "A man", "A woman", "Nonbinary"};
+    segmented("##mygender2", kMe, 4, &c.myGender);
+    fieldLabel("Talking to");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##talkingto2", T(kTalkingLabels[c.talkingTo]))) {
+        for (int i = 0; i < kTalkCount; ++i)
+            if (ImGui::Selectable(T(kTalkingLabels[i]), c.talkingTo == i)) c.talkingTo = i;
+        ImGui::EndCombo();
+    }
+    note("Used by Claude, Gemini and OpenAI when translating, for languages whose words change with gender.");
+    subheading("Save settings in");
+    static const char* const kPlaces[] = {"Settings folder", "Documents", "With the program"};
+    int place = m.settingsPlace;
+    if (segmented("##settingsplace", kPlaces, 3, &place)) act.setSettingsPlace = place;
+    note(m.settingsPlace == kPlaceDocuments ? "A \"CIMA Box Config\" folder in Documents: easy to find and back up."
+         : m.settingsPlace == kPlaceProgram ? "Next to CIMABox.exe, so everything stays in one folder (Desktop, a USB stick...)."
+                                            : "Your own settings folder, out of the way. Updates and moving the program never touch it.");
+    note(m.settingsPath);
+    if (!m.settingsError.empty()) note(T(m.settingsError), kDanger);
+    buttonPair("Open settings folder", "Open log file", act.openSettingsFolder, act.openLog);
+    unloadAndCloseButton(act, -FLT_MIN);
+    note("For when a local model is stuck or won't let go of the graphics card: ends every model and engine CIMA Box runs on this PC, saves your settings, and closes. Everything loads afresh the next time you start it.");
+    note("Settings save by themselves. The file holds your API keys: don't share it. The log file has no keys "
+         "in it: send it to whoever helps you when something goes wrong.");
+    ImGui::EndChild();
+    } else if (tab == kSetLook) {
+    beginPanel("setlook", ImVec2(colW, avail.y), "Look");
     LookSettings& look = c.look;
     float pct = look.textScale * 100.f;
     if (sliderF("Text size", &pct, 85.f, 130.f, "%.0f%%")) look.textScale = std::round(pct / 5.f) * 0.05f;
@@ -3525,43 +3818,8 @@ void settingsPage(UiModel& m, UiActions& act) {
         act.clearPicture = true;
     }
 
-    }
-    subheading("About");
-    char b[320];
-    std::snprintf(b, sizeof(b), TF("CIMA Box %s"), CIMA_VERSION);
-    ImGui::TextUnformatted(b);
-    {
-        bool a = false, b = false;
-        buttonPair("Version history", "Run setup again", a, b);
-        if (a) m.showChanges = 2;
-        if (b) m.setupStep = 0;
-    }
-    if (button("About costs and your keys")) m.showUsageNotice = true;
-    if (section("##savein", "Save settings in", "The folder your settings and log are kept in")) {
-    static const char* const kPlaces[] = {"Settings folder", "Documents", "With the program"};
-    int place = m.settingsPlace;
-    if (segmented("##settingsplace", kPlaces, 3, &place)) act.setSettingsPlace = place;
-    note(m.settingsPlace == kPlaceDocuments ? "A \"CIMA Box Config\" folder in Documents: easy to find and back up."
-         : m.settingsPlace == kPlaceProgram ? "Next to CIMABox.exe, so everything stays in one folder (Desktop, a USB stick...)."
-                                            : "Your own settings folder, out of the way. Updates and moving the program never touch it.");
-    note(m.settingsPath);
-    if (!m.settingsError.empty()) note(T(m.settingsError), kDanger);
-    buttonPair("Open settings folder", "Open log file", act.openSettingsFolder, act.openLog);
-    unloadAndCloseButton(act, -FLT_MIN);
-    note("For when a local model is stuck or won't let go of the graphics card: ends every model and engine CIMA Box runs on this PC, saves your settings, and closes. Everything loads afresh the next time you start it.");
-    note("Settings save by themselves. The file holds your API keys: don't share it. The log file has no keys "
-         "in it: send it to whoever helps you when something goes wrong.");
-    gap(0.2f);
-    if (button("Join our Discord", true)) act.openUrl = kDiscordUrl;
-    note("Questions, tips and news about updates, with other people who use CIMA Box. Opens in your browser.");
-    gap(0.2f);
-    if (button("Report a problem")) act.reportProblem = true;
-    note(m.reportPath.empty() ? "Opens a new report on CIMA Box's GitHub page with the basics filled in, and puts a file on your Desktop to drag into it. No keys, nothing anyone said. Needs a free GitHub account; reports there are public."
-                              : "Say what happened on the page that opened, drag \"CIMA Box problem report.txt\" from your Desktop into it, and press Submit.");
-    }
     ImGui::EndChild();
-
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + colW + gapW, origin.y));
+    } else if (tab == kSetAccounts) {
     beginPanel("setkeys", ImVec2(colW, avail.y), "Accounts");
     apiKeyField("ElevenLabs API key", "##apikey", c.apiKey, m.showKey,
                 c.runMode == kModeLocal ? "Not needed while Local Voice is on. ElevenLabs mode needs it for every voice and caption."
@@ -3595,10 +3853,34 @@ void settingsPage(UiModel& m, UiActions& act) {
     }
     gap(0.2f);
     toggleRow("Show keys", &m.showKey);
-    if (section("##spend", "Spending limit", "A warning, or a stop, when a session costs too much")) {
-    if (m.scrollToSpend) {  // came from "Change limit": bring this part into view
-        ImGui::SetScrollHereY(0.0f);
-        m.scrollToSpend = false;
+    if (section("##otherai", "More AI services", "GLM, DeepSeek, Qwen, SiliconFlow and Kimi: for where the three above can't be reached, such as mainland China")) {
+        note("Add a key for the one you use, then pick it as the \"Translation service\" on My voice or Listen.");
+        for (const OtherAiPreset& p : kOtherAiPresets) {
+            char label[120];
+            std::snprintf(label, sizeof(label), TF("%s API key"), p.name);
+            ImGui::PushID(p.name);
+            apiKeyField(label, "##otherkey", c.otherKeys[p.name], m.showKey, p.what);
+            otherAiWhere(p);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    second();
+    beginPanel("setspend", ImVec2(colW, avail.y), "Spending limit");
+    m.scrollToSpend = false;
+    note("A warning, or a stop, when a session costs too much.");
+    {
+        gap(0.3f);
+        fieldLabel("Switch Listen off when I'm away");
+        static const char* const kStill[] = {"Off", "30 min", "1 hour", "2 hours", "4 hours"};
+        static const int kStillMin[] = {0, 30, 60, 120, 240};
+        int pick = 0;
+        for (int i = 0; i < 5; ++i)
+            if (c.stillMinutes >= kStillMin[i]) pick = i;
+        if (segmented("##still", kStill, 5, &pick, ImGui::GetContentRegionAvail().x)) c.stillMinutes = kStillMin[pick];
+        note("With Listen on and no key, mouse, headset movement or talking from you for this long, a warning shows in the captions, and a minute "
+             "later Listen switches off. Watching a film with captions? Pick a longer time, or Off.");
+        gap(0.3f);
     }
     toggleRow("Warn me about spending", &c.spendWarn);
     if (c.spendWarn) {
@@ -3618,6 +3900,10 @@ void settingsPage(UiModel& m, UiActions& act) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputInt("##spenddeepl", &c.spendDeepl, 10000, 100000);
         c.spendDeepl = std::max(1000, c.spendDeepl);
+        fieldLabel("Listen: minutes of sound sent per session (0 = no limit)");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt("##spendlisten", &c.listenCapMinutes, 10, 60);
+        c.listenCapMinutes = std::max(0, c.listenCapMinutes);
         fieldLabel("Microsoft letters per session");
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputInt("##spendmicrosoft", &c.spendMicrosoft, 10000, 100000);
@@ -3642,11 +3928,9 @@ void settingsPage(UiModel& m, UiActions& act) {
             note(b);
         }
     }
-    }
     ImGui::EndChild();
-
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + (colW + gapW) * 2, origin.y));
-    beginPanel("setkeys2", ImVec2(avail.x - (colW + gapW) * 2, avail.y), "Hotkeys");
+    } else if (tab == kSetHotkeys) {
+    beginPanel("setkeys2", ImVec2(colW, avail.y), "Hotkeys");
     fieldLabel("Push to talk");
     keyBinder(m, 0, c.pttKey);
     note("Used when My voice > Microphone is set to push to talk.");
@@ -3654,19 +3938,13 @@ void settingsPage(UiModel& m, UiActions& act) {
     keyBinder(m, 1, c.talkKey);
     note(kGlobalHotkey ? "Each press steps through Auto, Don't know, A guy, A girl and A group. Works while a game has focus."
                        : "Each press steps through Auto, Don't know, A guy, A girl and A group.");
-    subheading("You");
-    fieldLabel("I am");
-    static const char* const kMe[] = {"Not set", "A man", "A woman", "Nonbinary"};
-    segmented("##mygender2", kMe, 4, &c.myGender);
-    fieldLabel("Talking to");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##talkingto2", T(kTalkingLabels[c.talkingTo]))) {
-        for (int i = 0; i < kTalkCount; ++i)
-            if (ImGui::Selectable(T(kTalkingLabels[i]), c.talkingTo == i)) c.talkingTo = i;
-        ImGui::EndCombo();
-    }
-    note("Used by Claude, Gemini and OpenAI when translating, for languages whose words change with gender.");
-    subheading("Updates");
+    fieldLabel("Turn Listen on and off");
+    keyBinder(m, 16, c.fx.listenKey);
+    note(kGlobalHotkey ? "One press switches Listen on, the next switches it off. Works while a game has focus."
+                       : "One press switches Listen on, the next switches it off.");
+    ImGui::EndChild();
+    } else {
+    beginPanel("setupdates", ImVec2(colW, avail.y), "Updates");
     if (m.updatesConfigured) {  // beta access: a key from CIMA Box's maker, for test versions before everyone gets them
         fieldLabel("Beta access key");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
@@ -3778,6 +4056,29 @@ void settingsPage(UiModel& m, UiActions& act) {
     gap(0.15f);
     serviceRows(m, act);
     ImGui::EndChild();
+    second();
+    beginPanel("setabout", ImVec2(colW, avail.y), "About");
+    {
+    char b[320];
+    std::snprintf(b, sizeof(b), TF("CIMA Box %s"), CIMA_VERSION);
+    ImGui::TextUnformatted(b);
+    {
+        bool a = false, b = false;
+        buttonPair("Version history", "Run setup again", a, b);
+        if (a) m.showChanges = 2;
+        if (b) m.setupStep = 0;
+    }
+    if (button("About costs and your keys")) m.showUsageNotice = true;
+    gap(0.2f);
+    if (button("Join our Discord", true)) act.openUrl = kDiscordUrl;
+    note("Questions, tips and news about updates, with other people who use CIMA Box. Opens in your browser.");
+    gap(0.2f);
+    if (button("Report a problem")) act.reportProblem = true;
+    note(m.reportPath.empty() ? "Opens a new report on CIMA Box's GitHub page with the basics filled in, and puts a file on your Desktop to drag into it. No keys, nothing anyone said. Needs a free GitHub account; reports there are public."
+                              : "Say what happened on the page that opened, drag \"CIMA Box problem report.txt\" from your Desktop into it, and press Submit.");
+    }
+    ImGui::EndChild();
+    }
 }
 
 // ---------------------------------------------------------------- Text: type instead of talking
@@ -4140,8 +4441,10 @@ bool setupCard(const char* id, int icon, const char* title, const char* desc, bo
     dl->AddRectFilled(a, b, col(selected ? ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.10f) : hot ? kFieldHover : kPanel), r);
     dl->AddRect(a, b, col(selected ? kSignal : hot ? kFieldActive : kLine), r, 0, selected ? 2.f : 1.f);
     const ImVec2 ic(a.x + pad + iconBox * 0.5f, a.y + h * 0.5f);
-    dl->AddCircleFilled(ic, iconBox * 0.5f, col(selected ? ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.18f) : kField), 32);
-    setupIcon(dl, icon, ic, iconBox * 0.52f, col(selected ? kSignal : kText));
+    if (icon < kIconLogo || !providerLogo(dl, icon - kIconLogo, ic, iconBox * 0.92f)) {
+        dl->AddCircleFilled(ic, iconBox * 0.5f, col(selected ? ImVec4(kSignal.x, kSignal.y, kSignal.z, 0.18f) : kField), 32);
+        setupIcon(dl, icon < kIconLogo ? icon : kIconSpark, ic, iconBox * 0.52f, col(selected ? kSignal : kText));
+    }
     const float tx = a.x + pad * 2 + iconBox, ty = a.y + (h - ts.y - ds.y - em() * 0.15f) * 0.5f;
     ImGui::PushFont(gSemibold, ImGui::GetStyle().FontSizeBase * 1.08f);
     dl->AddText(nullptr, 0.f, ImVec2(tx, ty), col(kText), T(title), nullptr, textW);
@@ -4498,8 +4801,8 @@ void setupService(UiModel& m) {
     setupTitle("Where should the voices come from?", "Pick one. Only one is in use at a time, and you can switch whenever you like.");
     struct Opt { int mode, icon; const char* title; const char* desc; };
     static const Opt kOpts[] = {
-        {kModeEleven, kIconSpark, "ElevenLabs", "The widest choice of voices, a voice changer, and words written down while you talk. Needs a key; the free plan is enough to try everything."},
-        {kModeFish, kIconBolt, "Fish Audio", "Voices from your Fish Audio library, your own clones included, paid by use from credit on your account. Needs a key. No voice changer."},
+        {kModeEleven, kIconLogo + kLogoEleven, "ElevenLabs", "The widest choice of voices, a voice changer, and words written down while you talk. Needs a key; the free plan is enough to try everything."},
+        {kModeFish, kIconLogo + kLogoFish, "Fish Audio", "Voices from your Fish Audio library, your own clones included, paid by use from credit on your account. Needs a key. No voice changer."},
         {kModeLocal, kIconSliders, "Local Voice", "Runs on this PC: free, private, and it speaks in your own cloned voice. Needs a graphics card from the last few years and a few GB of downloads."},
     };
     for (const Opt& o : kOpts) {
@@ -4623,21 +4926,29 @@ void setupAi(UiModel& m, UiActions& act) {
         ImGui::PopTextWrapPos();
     }
     gap(0.7f);
-    if (setupCard("##gemini", kIconSpark, "Google Gemini", "Free to start, with a daily limit. Needs a Google account (18 or older).",
+    if (setupCard("##gemini", kIconLogo + kLogoGemini, "Google Gemini", "Free to start, with a daily limit. Needs a Google account (18 or older).",
                   m.setupAi == kGuideGemini, false))
         m.setupAi = kGuideGemini;
-    if (setupCard("##claude", kIconBubbles, "Claude", "The most natural. Pay as you go: a few cents for an evening of chatting, from credits you buy first.",
+    if (setupCard("##claude", kIconLogo + kLogoClaude, "Claude", "The most natural. Pay as you go: a few cents for an evening of chatting, from credits you buy first.",
                   m.setupAi == kGuideClaude, false))
         m.setupAi = kGuideClaude;
-    if (setupCard("##openai", kIconBolt, "OpenAI", "Cheap and quick. Try it free; $5 of credit lifts the limits.",
+    if (setupCard("##openai", kIconLogo + kLogoOpenAI, "OpenAI", "Cheap and quick. Try it free; $5 of credit lifts the limits.",
                   m.setupAi == kGuideOpenAI, false))
         m.setupAi = kGuideOpenAI;
+    if (setupCard("##other", kIconGame, "Another AI service", "DeepSeek, Qwen, GLM, Kimi and others. For where the three above can't be reached, such as mainland China.",
+                  m.setupAi == kSetupOther, false))
+        m.setupAi = kSetupOther;
     if (setupCard("##local", kIconSliders, "On this PC, no key", "Free and private, but it uses your PC's own power and isn't as good as the three above.",
                   m.setupAi == kSetupLocal, false))
         m.setupAi = kSetupLocal;
     gap(0.3f);
     if (m.setupAi == kSetupLocal) {  // pick and download a model right here, with this PC rated against each
         localModels(m.cfg);
+        return;
+    }
+    if (m.setupAi == kSetupOther) {  // its key comes from that service's own site
+        otherAiSimple(m.cfg, m.showKey);
+        toggleRow("Show keys", &m.showKey);
         return;
     }
     keyGuide(m, act, m.setupAi, true);
@@ -4818,6 +5129,7 @@ void finishSetup(UiModel& m) {
     bool localStarted = false;  // a model on this PC, downloaded or on its way
     for (const LocalModelState& ls : m.local.models) localStarted = localStarted || ls.stage != kModelNone;
     if (m.setupAi == kSetupLocal && localStarted) m.cfg.translateService = kLocal;
+    else if (m.setupAi == kSetupOther && has(m.cfg.otherKey()) && has(m.cfg.otherUrl) && has(m.cfg.otherModel)) m.cfg.translateService = kOtherAi;
     else if (m.setupAi == kGuideClaude && has(m.cfg.claudeKey)) m.cfg.translateService = kClaude;
     else if (m.setupAi == kGuideGemini && has(m.cfg.geminiKey)) m.cfg.translateService = kGemini;
     else if (m.setupAi == kGuideOpenAI && has(m.cfg.openaiKey)) m.cfg.translateService = kOpenAI;
@@ -4909,6 +5221,7 @@ void setupView(UiModel& m, UiActions& act) {
     bool localStarted = false;
     for (const LocalModelState& ls : m.local.models) localStarted = localStarted || ls.stage != kModelNone;
     if (step == kStepAi && m.setupAi == kSetupLocal) { if (!localStarted) next = "Skip for now"; }
+    else if (step == kStepAi && m.setupAi == kSetupOther) { if (m.cfg.otherKey().empty() || m.cfg.otherModel.empty()) next = "Skip for now"; }
     else if (step == kStepAi && (m.setupAi == kGuideClaude   ? m.cfg.claudeKey
                             : m.setupAi == kGuideOpenAI ? m.cfg.openaiKey
                                                         : m.cfg.geminiKey).empty())

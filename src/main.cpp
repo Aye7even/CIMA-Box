@@ -195,6 +195,16 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.claudeModel = j.value("claude_model", s.claudeModel);
         s.geminiModel = j.value("gemini_model", s.geminiModel);
         s.openaiKey = j.value("openai_key", s.openaiKey);
+        s.otherUrl = j.value("other_ai_url", s.otherUrl);
+        s.otherProvider = j.value("other_ai_provider", s.otherProvider);
+        if (j.contains("other_ai_keys") && j["other_ai_keys"].is_object())
+            for (const auto& k : j["other_ai_keys"].items())
+                if (k.value().is_string()) s.otherKeys[k.key()] = k.value().get<std::string>();
+        if (const std::string old = j.value("other_ai_key", std::string()); !old.empty() && s.otherKeys.empty()) {  // (from the first 3.2.1 test build)
+            s.otherKeys["custom"] = old;
+            if (s.otherProvider.empty()) s.otherProvider = "custom";
+        }
+        s.otherModel = j.value("other_ai_model", s.otherModel);
         s.msKey = j.value("microsoft_key", s.msKey);
         s.msRegion = j.value("microsoft_region", s.msRegion);
         s.aiBackup = j.value("ai_backup", s.aiBackup);
@@ -288,6 +298,17 @@ static void settingsFromJson(const json& j, Settings& s) {
             s.homeTiles.clear();
             for (const auto& x : j["home_tiles"])
                 if (x.is_string()) s.homeTiles.push_back(x.get<std::string>());
+            // Settings from before "Chatbox only, no voice": its tile joins the ones you picked, once, beside the chatbox tile.
+            if (!j.contains("voice_chatbox_only") && !s.homeTiles.empty() && s.homeTiles.size() < 12 &&
+                std::find(s.homeTiles.begin(), s.homeTiles.end(), "chatonly") == s.homeTiles.end()) {
+                const auto at = std::find(s.homeTiles.begin(), s.homeTiles.end(), "chatbox");
+                s.homeTiles.insert(at == s.homeTiles.end() ? at : at + 1, "chatonly");
+            }
+        }
+        if (j.contains("usage_watch") && j["usage_watch"].is_array()) {
+            s.usageWatch.clear();
+            for (const auto& x : j["usage_watch"])
+                if (x.is_string()) s.usageWatch.push_back(x.get<std::string>());
         }
         if (j.contains("recent_targets") && j["recent_targets"].is_array()) {
             s.recentTargets.clear();
@@ -345,6 +366,7 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.pttRealVoice = j.value("ptt_real_voice", s.pttRealVoice);
         s.pttTap = j.value("ptt_tap", s.pttTap);
         s.chatbox = j.value("voice_chatbox", s.chatbox);
+        s.chatOnly = j.value("voice_chatbox_only", s.chatOnly);
         s.chatboxShow = j.value("voice_chatbox_show", s.chatboxShow);
         s.chatboxFormat = j.value("voice_chatbox_format", s.chatboxFormat);
         s.textTranslate = j.value("text_translate", s.textTranslate);
@@ -362,6 +384,8 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.spendDeepl = std::max(1000, j.value("spend_deepl", s.spendDeepl));
         s.spendMicrosoft = std::max(1000, j.value("spend_microsoft", s.spendMicrosoft));
         s.spendStop = j.value("spend_stop", s.spendStop);
+        s.listenCapMinutes = std::max(0, j.value("listen_cap_minutes", s.listenCapMinutes));
+        s.stillMinutes = std::max(0, j.value("still_minutes", s.stillMinutes));
         s.vs.setCloneStrength = j.value("set_clone_strength", s.vs.setCloneStrength);
         s.vs.cloneStrength = j.value("clone_strength", s.vs.cloneStrength);
         s.emotionStrength = j.value("emotion_strength", s.emotionStrength);
@@ -398,6 +422,7 @@ static void settingsFromJson(const json& j, Settings& s) {
             ls.pace = l.value("pace", ls.pace);
             ls.focus = std::max(0, std::min(2, l.value("focus", ls.focus)));
             ls.tellApart = l.value("tell_speakers_apart", ls.tellApart);
+            ls.apartHere = l.value("tell_apart_here", ls.apartHere);
             ls.hearWith = std::max(0, std::min(3, l.value("captions_written_by", ls.hearWith)));
             ls.showOriginal = l.value("show_original", ls.showOriginal);
             ls.onlyOtherLanguages = l.value("only_other_languages", ls.onlyOtherLanguages);
@@ -540,7 +565,7 @@ static json featuresJson(const Settings& s) {
         {"saved_lines", f.savedLines}, {"keep_history", f.keepHistory}, {"sound_labels", f.soundLabels},
         {"ignore_noise", f.ignoreNoise}, {"high_contrast", f.highContrast}, {"voice_ids", f.voiceIds},
         {"click_through", f.clickThrough}, {"overlay_opacity", f.overlayOpacity}, {"overlay_key", f.overlayKey},
-        {"real_voice_key", f.realVoiceKey}, {"stop_key", f.stopKey}, {"profiles", profiles},
+        {"real_voice_key", f.realVoiceKey}, {"stop_key", f.stopKey}, {"listen_key", f.listenKey}, {"profiles", profiles},
         {"screen", {{"on", c.on}, {"agreed", c.agreed}, {"app", c.app}, {"reader", c.reader}, {"read_lang", c.readLang}, {"to_lang", c.toLang},
                     {"skip_preview", c.skipPreview}, {"key", c.key}, {"watch", c.watch}, {"watch_seconds", c.watchSeconds},
                     {"area", {c.area[0], c.area[1], c.area[2], c.area[3]}}, {"to_vr", c.toVr}}},
@@ -604,6 +629,7 @@ static void readFeatures(const json& root, Settings& s) {
     f.overlayKey = j.value("overlay_key", f.overlayKey);
     f.realVoiceKey = j.value("real_voice_key", f.realVoiceKey);
     f.stopKey = j.value("stop_key", f.stopKey);
+    f.listenKey = j.value("listen_key", f.listenKey);
     if (j.contains("profiles") && j["profiles"].is_object())
         for (auto it = j["profiles"].begin(); it != j["profiles"].end(); ++it)
             if (it.value().is_string()) f.profiles[it.key()] = it.value().get<std::string>();
@@ -634,6 +660,9 @@ static json fishVoicesJson(const Settings& s) {
 }
 
 static std::string settingsJson(const Settings& s) {
+    json otherAiKeys = json::object();
+    for (const auto& k : s.otherKeys)
+        if (!k.second.empty()) otherAiKeys[k.first] = k.second;
     json j = {
         {"api_key", s.apiKey}, {"engine", s.engine}, {"voice_id", s.voiceId}, {"sts_model", s.stsModel},
         {"tts_model", s.ttsModel}, {"stability", s.vs.stability}, {"similarity", s.vs.similarity},
@@ -642,6 +671,7 @@ static std::string settingsJson(const Settings& s) {
         {"translate_service", s.translateService}, {"listen_service", s.listenService}, {"deepl_key", s.deeplKey},
         {"claude_key", s.claudeKey}, {"gemini_key", s.geminiKey}, {"claude_model", s.claudeModel},
         {"gemini_model", s.geminiModel}, {"openai_key", s.openaiKey}, {"openai_model", s.openaiModel},
+        {"other_ai_provider", s.otherProvider}, {"other_ai_url", s.otherUrl}, {"other_ai_model", s.otherModel}, {"other_ai_keys", otherAiKeys},
         {"microsoft_key", s.msKey}, {"microsoft_region", s.msRegion}, {"ai_backup", s.aiBackup},
         {"local_model", s.localModel}, {"local_gpu", s.localGpu}, {"local_nvidia", s.localNvidia}, {"local_on_decline", s.localOnDecline}, {"ai_stream", s.aiStream}, {"ai_priority", s.aiPriority},
         {"short_to_plain", s.shortToPlain}, {"remember_lines", s.rememberLines}, {"show_meaning", s.showMeaning}, {"early_translate", s.earlyTranslate}, {"speak_sentences", s.speakSentences},
@@ -654,13 +684,13 @@ static std::string settingsJson(const Settings& s) {
         {"qwen_closer", s.qwenCloser}, {"qwen_temperature", s.qwenTemp}, {"qwen_top_p", s.qwenTopP}, {"qwen_top_k", s.qwenTopK}, {"qwen_repeat_penalty", s.qwenRepeat},
         {"qwen_tune_large", s.tuneLarge}, {"qwen_tune_epochs", s.tuneEpochs}, {"qwen_tune_batch", s.tuneBatch}, {"qwen_tune_rate", s.tuneLr}, {"local_voice_matching", s.localMatch}, {"local_hearing_model", s.hearModel}, {"local_voice_engine", s.localEngine}, {"local_voice_engine_url", s.localTtsUrl},
         {"local_voice_engine_model", s.localTtsModel}, {"local_voice_engine_voice", s.localTtsVoice}, {"local_voice", s.localVoice}, {"max_seconds", s.maxSeconds}, {"ptt_key", s.pttKey},
-        {"page", s.page}, {"home_tiles", s.homeTiles}, {"recent_targets", s.recentTargets},
+        {"page", s.page}, {"home_tiles", s.homeTiles}, {"usage_watch", s.usageWatch}, {"recent_targets", s.recentTargets},
         {"emotion", s.emotion}, {"emotion_strength", s.emotionStrength},
         {"audio_quality", s.quality}, {"match_mic", s.matchMic}, {"match_amount", s.matchAmount}, {"passthrough", s.passthrough}, {"ptt_real_voice", s.pttRealVoice}, {"ptt_tap", s.pttTap},
-        {"voice_chatbox", s.chatbox}, {"voice_chatbox_show", s.chatboxShow}, {"voice_chatbox_format", s.chatboxFormat},
+        {"voice_chatbox", s.chatbox}, {"voice_chatbox_only", s.chatOnly}, {"voice_chatbox_show", s.chatboxShow}, {"voice_chatbox_format", s.chatboxFormat},
         {"text_translate", s.textTranslate}, {"text_speak", s.textSpeak}, {"setup_done", s.setupDone},
         {"setup_at", s.setupAt}, {"setup_use", s.setupUse}, {"setup_route", s.setupRoute}, {"setup_ai", s.setupAi},
-        {"spend_warn", s.spendWarn}, {"spend_credits", s.spendCredits}, {"spend_dollars", s.spendDollars}, {"spend_stop", s.spendStop},
+        {"spend_warn", s.spendWarn}, {"spend_credits", s.spendCredits}, {"spend_dollars", s.spendDollars}, {"spend_stop", s.spendStop}, {"listen_cap_minutes", s.listenCapMinutes}, {"still_minutes", s.stillMinutes},
         {"spend_fish", s.spendFish}, {"spend_deepl", s.spendDeepl}, {"spend_microsoft", s.spendMicrosoft},
         {"set_clone_strength", s.vs.setCloneStrength}, {"clone_strength", s.vs.cloneStrength},
         {"dialects", s.variety}, {"custom_dialects", s.customVariety}, {"voice_for_language", s.voiceFor},
@@ -693,7 +723,7 @@ static std::string settingsJson(const Settings& s) {
     j["listen"] = {
         {"source", ls.source}, {"app", ls.app}, {"speakers", ls.speakers}, {"input", ls.input},
         {"from", ls.fromLang}, {"only_from", ls.onlyFromLang}, {"skip_no_voice", ls.skipNoVoice}, {"clean_words", ls.cleanWords}, {"to", ls.toLang}, {"threshold_db", ls.thresholdDb}, {"pace", ls.pace}, {"focus", ls.focus},
-        {"tell_speakers_apart", ls.tellApart}, {"captions_written_by", ls.hearWith}, {"show_original", ls.showOriginal},
+        {"tell_speakers_apart", ls.tellApart}, {"tell_apart_here", ls.apartHere}, {"captions_written_by", ls.hearWith}, {"show_original", ls.showOriginal},
         {"only_other_languages", ls.onlyOtherLanguages}, {"chatbox", ls.chatbox}, {"text_scale", ls.textScale},
     };
     j["features"] = featuresJson(s);
@@ -832,6 +862,7 @@ struct App {
     std::vector<Model> models;
     std::string catalogMsg, lastError, heardText, sentText, delivery;
     std::string meaningText, meaningFor;  // the check of a spoken line, and the line it belongs to
+    std::string meaningProblem;           // why the check of meaningFor gave nothing (empty when it worked)
     std::string sentTo, sentMine;         // the languages of sentText (empty when it wasn't translated)
     VoiceBaseline baseline;  // learned in the worker; copied into the settings for saving
     int catalogVersion = 0;
@@ -894,8 +925,8 @@ struct App {
     std::atomic<bool> cancelPending{false};  // don't say what's about to be spoken
     std::string pendingSay;                  // guarded by mtx: what's about to be spoken
     double pendingUntil = 0;                 // guarded by mtx
-    std::atomic<int> realVoiceKey{0}, stopKey{0}, cancelKey{0}, overlayKey{0}, screenKey{0};
-    std::atomic<int> stopPresses{0}, cancelPresses{0}, overlayPresses{0}, screenPresses{0};
+    std::atomic<int> realVoiceKey{0}, stopKey{0}, cancelKey{0}, overlayKey{0}, screenKey{0}, listenKey{0};
+    std::atomic<int> stopPresses{0}, cancelPresses{0}, overlayPresses{0}, screenPresses{0}, listenPresses{0};
     std::atomic<bool> keepHistory{false};
 };
 static App g;
@@ -1047,6 +1078,9 @@ static TranslateSetup translateSetup(const Settings& s, bool speaking = true) {
     t.claudeModel = s.claudeModel;
     t.geminiModel = s.geminiModel;
     t.openaiKey = s.openaiKey;
+    t.otherUrl = s.otherUrl;
+    t.otherKey = s.otherKey();
+    t.otherModel = s.otherModel;
     t.msKey = s.msKey;
     t.msRegion = s.msRegion;
     t.aiBackup = s.aiBackup;
@@ -1651,13 +1685,14 @@ static void captureLoop() {
         g.capRing.pop(in, kIn);
 
         GateParams p;
-        bool enabled, passthrough, matchMic, realBetween, jobsWaiting, liveWanted, earlyOn, sentencesOn;
+        bool enabled, passthrough, matchMic, realBetween, jobsWaiting, liveWanted, earlyOn, sentencesOn, chatOnly;
         LiveStt::Options liveOptions;
         {
             std::lock_guard<std::mutex> lk(g.mtx);
             enabled = g.cfg.enabled && !g.realVoice && !g.checkQuiet;   // "my real voice" key: your own mic goes out instead
             passthrough = (g.cfg.passthrough || g.realVoice) && !g.checkQuiet;
             matchMic = g.cfg.matchMic;
+            chatOnly = g.cfg.chatOnly && g.cfg.chatbox && g.cfg.engine != kVoiceChanger;  // no new voice: your own goes out all the time
             p.pushToTalk = g.cfg.activation == kPushToTalk;
             realBetween = p.pushToTalk && g.cfg.pttRealVoice;
             jobsWaiting = !g.jobs.empty();
@@ -1688,7 +1723,10 @@ static void captureLoop() {
         // up, except during the new voice's turn. That turn starts the moment you press (so nothing is
         // heard twice) and lasts until the phrase was recorded, translated and fully played, so people
         // never hear you and the new voice on top of each other.
-        if (enabled && realBetween && g.out.on) {
+        if (enabled && chatOnly && g.out.on) {
+            passing = true;
+            voiceTurn = false;
+        } else if (enabled && realBetween && g.out.on) {
             if (g.pttDown || g.recording || g.busy || g.holding || jobsWaiting) voiceTurn = true;
             else if (voiceTurn && g.out.ring.size() < size_t(kDeviceRate) / 50) voiceTurn = false;  // played out
             passing = !voiceTurn;
@@ -1931,7 +1969,58 @@ static const Language* spokenLanguage(const Settings& s, const std::string& dete
 // never an AI, and shown under "They heard" when it arrives. Nothing waits for it. Called by the
 // voice worker for each new line, and by the window when the switch is turned on, for the line
 // already showing.
-static void checkMeaning(const Settings& s, const std::string& line, const Language& target, const Language& mine) {
+// "Which means" comes from a plain translator. Where the listener's language has one word for both
+// (Indonesian "pacar", Thai "แฟน", "dia" for he and she) it has to guess coming back, and guesses
+// "boyfriend" and "he". When what you said shows which it was, the check says that instead.
+// shortcut: English only, and only these words in languages that have one word for both; widen the lists when another language needs it.
+static void agreeOnGender(std::string& meaning, const std::string& said, const std::string& toCode, const std::string& mineCode) {
+    if (mineCode != "en" || said.empty()) return;
+    const auto in = [&](std::initializer_list<const char*> codes) {
+        for (const char* c : codes)
+            if (toCode == c) return true;
+        return false;
+    };
+    const bool noHeShe = in({"id", "ms", "tr", "fi", "hu", "et", "th", "fil", "fa", "bn", "km", "sw", "hy", "ka"});
+    const bool onePartnerWord = in({"id", "th", "fil", "km"});
+    if (!noHeShe && !onePartnerWord) return;
+    const auto lower = [](std::string s) {
+        for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        return s;
+    };
+    // Where `word` stands as a whole word in `text` (both lower case), from `from` on.
+    const auto findWord = [](const std::string& text, const std::string& word, size_t from) {
+        const auto letter = [&](size_t i) { return i < text.size() && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '\'' || (text[i] & 0x80)); };
+        for (size_t at = text.find(word, from); at != std::string::npos; at = text.find(word, at + 1))
+            if ((at == 0 || !letter(at - 1)) && !letter(at + word.size())) return at;
+        return std::string::npos;
+    };
+    const std::string saidLow = lower(said);
+    const auto swap = [&](const std::string& wrong, const std::string& right) {
+        if (findWord(saidLow, right, 0) == std::string::npos || findWord(saidLow, wrong, 0) != std::string::npos) return;
+        std::string low = lower(meaning);
+        if (findWord(low, right, 0) != std::string::npos) return;
+        for (size_t at = findWord(low, wrong, 0); at != std::string::npos; at = findWord(low, wrong, at + right.size())) {
+            std::string put = right;
+            if (std::isupper(static_cast<unsigned char>(meaning[at]))) put[0] = char(std::toupper(static_cast<unsigned char>(put[0])));
+            meaning.replace(at, wrong.size(), put);
+            low.replace(at, wrong.size(), right);
+        }
+    };
+    struct Pair { const char* she; const char* he; bool partner; };
+    static const Pair kPairs[] = {{"girlfriend", "boyfriend", true}, {"girlfriends", "boyfriends", true}, {"she", "he", false},
+                                  {"she's", "he's", false}, {"herself", "himself", false}, {"hers", "his", false},
+                                  {"her", "him", false}, {"her", "his", false}};
+    const bool himAndHis = findWord(saidLow, "him", 0) != std::string::npos && findWord(saidLow, "his", 0) != std::string::npos;
+    for (const Pair& p : kPairs) {
+        if (p.partner ? !onePartnerWord : !noHeShe) continue;
+        swap(p.he, p.she);
+        if (std::strcmp(p.she, "her") == 0 && himAndHis) continue;  // "her" could be either of them: left as it came
+        swap(p.she, p.he);
+    }
+}
+
+// `said`: the line as you said it, when it's known.
+static void checkMeaning(const Settings& s, const std::string& line, const Language& target, const Language& mine, const std::string& said) {
     static std::mutex mx;
     static Translator checker;
     static std::atomic<bool> stop{false};
@@ -1943,11 +2032,15 @@ static void checkMeaning(const Settings& s, const std::string& line, const Langu
     stop = false;
     checker.http.cancel = &stop;
     const TranslateSetup cs = translateSetup(s, false);
-    job = std::async(std::launch::async, [cs, line, target, mine] {
+    job = std::async(std::launch::async, [cs, line, target, mine, said] {
         std::string meaning, e;
-        if (!checker.checkBack(cs, line, target, mine, meaning, e)) return;
+        const bool checked = checker.checkBack(cs, line, target, mine, meaning, e);
+        if (checked) agreeOnGender(meaning, said, target.code, mine.code);
+        if (!checked && (e == "cancelled" || e.empty())) return;  // the next line's check took over
+        if (!checked) logLine("Which means: the check gave nothing (" + e + ")");
         std::lock_guard<std::mutex> lk2(g.mtx);
-        g.meaningText = meaning;
+        g.meaningText = checked ? meaning : std::string();
+        g.meaningProblem = checked ? std::string() : e;
         g.meaningFor = line;
     });
 }
@@ -2263,6 +2356,7 @@ static void workerLoop() {
         if (testJob) {  // the setup's test: just the voice, as written
             s.engine = kRespeak;
             s.chatbox = false;
+            s.chatOnly = false;
             s.emotion = false;
             s.textSpeak = true;
         }
@@ -2364,10 +2458,12 @@ static void workerLoop() {
             return false;
         };
 
+        // Chatbox only: what was said is written down and translated for the chatbox, and no voice speaks it.
+        const bool silent = typedText.empty() && s.chatOnly && s.chatbox && s.engine != kVoiceChanger;
         std::string err, heard, spoken, delivery;
         std::string lineTo, lineMine;  // a translated line's two languages, for "Which means"
         bool ok = true;
-        if (s.voiceId.empty() && !(speakEngine() && speakEngine()->ready()) && !localOnly() && (typedText.empty() || s.textSpeak)) {
+        if (s.voiceId.empty() && !(speakEngine() && speakEngine()->ready()) && !localOnly() && !silent && (typedText.empty() || s.textSpeak)) {
             ok = false;
             err = "Pick a voice first";
         } else if (s.engine == kVoiceChanger && typedText.empty()) {
@@ -2866,7 +2962,7 @@ static void workerLoop() {
                 say = replaceSwears(say, "");
             if (ok && !blank && s.fx.voiceSwear != kSwearKeep && !spoken.empty()) spoken = say;
             // A moment to cancel before the voice speaks (Features page).
-            if (ok && !blank && !testJob && s.fx.previewMs > 0 && (!typed || s.textSpeak)) {
+            if (ok && !blank && !testJob && s.fx.previewMs > 0 && !silent && (!typed || s.textSpeak)) {
                 g.cancelPending = false;
                 {
                     std::lock_guard<std::mutex> lk(g.mtx);
@@ -2910,7 +3006,7 @@ static void workerLoop() {
                 }
                 lineTo = to->code;
                 lineMine = back ? back->code : "";
-                if (s.showMeaning && back && back != to) checkMeaning(s, withoutTags(spoken), *to, *back);
+                if (s.showMeaning && back && back != to) checkMeaning(s, withoutTags(spoken), *to, *back, heard);
             }
             // A sound alone ("[coughs]"): some voice models refuse a line with nothing in it but tags
             // (seen with v4 Turbo: "Input ... has empty text"). Once a model has refused one, the
@@ -2929,7 +3025,7 @@ static void workerLoop() {
                 return true;
             };
             if (ok && soundOnly && refusesBareSounds == s.ttsModel) withWord();
-            if (ok && !blank && !soundLeftOut && (!typed || s.textSpeak)) {
+            if (ok && !blank && !soundLeftOut && !silent && (!typed || s.textSpeak)) {
                 tVoice = Clock::now();
                 // Local Voice has to be told the language. ElevenLabs works it out when none is given, so it gets what it always got.
                 const std::string speakLang = !sayLang.empty() || !localOnly() ? sayLang : !langCode.empty() ? langCode : s.spokenLang;
@@ -3361,7 +3457,7 @@ static unsigned gLogoTexture = 0;
 static void setupLogo(GLFWwindow* win, UiModel& ui, float scale) {
 #ifndef _WIN32
     std::vector<GLFWimage> images;
-    for (int i = 0; i < kLogoCount; ++i)
+    for (int i = 0; i < kProviderLogoCount; ++i)
         images.push_back({kLogos[i].size, kLogos[i].size, const_cast<unsigned char*>(kLogos[i].rgba)});
     glfwSetWindowIcon(win, int(images.size()), images.data());
 #else
@@ -3370,7 +3466,7 @@ static void setupLogo(GLFWwindow* win, UiModel& ui, float scale) {
     // The smallest stored size that is at least as big as it is drawn, so it is never blurry.
     const float drawn = 16.f * scale * 2.3f * 0.92f;
     const LogoImage* pick = &kLogos[0];
-    for (int i = 0; i < kLogoCount; ++i)
+    for (int i = 0; i < kProviderLogoCount; ++i)
         if (kLogos[i].size >= drawn && kLogos[i].size < pick->size) pick = &kLogos[i];
     glGenTextures(1, &gLogoTexture);
     glBindTexture(GL_TEXTURE_2D, gLogoTexture);
@@ -3473,6 +3569,21 @@ static void setupGuidePictures(UiModel& ui) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
         ui.guidePics[i] = {uint64_t(tex), w, h};
     }
+    for (int i = 0; i < kProviderLogoCount * 2; ++i) {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        if (!decodeProviderLogo(i / 2, i % 2 == 1, rgba, w, h)) continue;
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        gProviderLogoTex[i / 2][i % 2] = uint64_t(tex);
+    }
 }
 
 // ---------------------------------------------------------------- log, usage line
@@ -3559,15 +3670,15 @@ static UsageItem quotaItem(const char* name, const Quota& q, const char* unitsLe
 
 static std::string usingLine(const Settings& c) {
     const char* engines[] = {"Changer", "Re-speak", "Translate"};
-    const char* services[] = {"Free", "DeepL", "Claude", "Gemini", "OpenAI", "Local", "Microsoft"};
+    const char* services[] = {"Free", "DeepL", "Claude", "Gemini", "OpenAI", "Local", "Microsoft", "Other AI"};
     const char* sources[] = {"one program", "speakers", "an input"};
     std::string line = std::string("Using: My voice ") + (c.enabled ? "on" : "off") + ", " +
                        engines[std::max(0, std::min(2, c.engine))] + " (" + (c.engine == kVoiceChanger ? c.stsModel : c.ttsModel) + ")";
     if (c.engine == kTranslate) line += ", " + (c.spokenLang.empty() ? std::string("auto") : c.spokenLang) + " to " + c.targetLang;
-    line += std::string(", translation ") + services[std::max(0, std::min(6, c.translateService))];
+    line += std::string(", translation ") + services[std::max(0, std::min(7, c.translateService))];
     if (c.translateService == kLocal) line += " (" + (c.localModel.empty() ? std::string("no model") : c.localModel) + (c.localGpu ? ")" : ", processor only)");
     if (c.listenService >= 0 && c.listenService != c.translateService)
-        line += std::string(", captions translated with ") + services[std::max(0, std::min(6, c.listenService))];
+        line += std::string(", captions translated with ") + services[std::max(0, std::min(7, c.listenService))];
     line += ", quality " + std::to_string(c.quality) + (c.matchMic ? ", match my mic" : "") + (c.passthrough ? ", passthrough" : "") +
             (c.activation == kPushToTalk && c.pttRealVoice ? ", real voice between presses" : "");
     line += std::string(". Listen ") + (c.listen.on ? "on" : "off") + " (" + sources[std::max(0, std::min(2, c.listen.source))] +
@@ -3580,7 +3691,7 @@ static std::string usingLine(const Settings& c) {
     std::string keys;
     for (const auto& k : {std::make_pair("ElevenLabs", &c.apiKey), std::make_pair("DeepL", &c.deeplKey),
                           std::make_pair("Claude", &c.claudeKey), std::make_pair("Gemini", &c.geminiKey),
-                          std::make_pair("OpenAI", &c.openaiKey), std::make_pair("Microsoft", &c.msKey)})
+                          std::make_pair("OpenAI", &c.openaiKey), std::make_pair("Other AI", &c.otherKey()), std::make_pair("Microsoft", &c.msKey)})
         if (!k.second->empty()) keys += (keys.empty() ? "" : ", ") + std::string(k.first);
     line += " Keys: " + (keys.empty() ? std::string("none") : keys) + ". AI time limit " +
             std::to_string(c.aiTimeoutMs / 1000) + "." + std::to_string(c.aiTimeoutMs % 1000 / 100) + " s.";
@@ -3692,7 +3803,7 @@ int main() {
         ui.setupStep = std::max(0, ui.cfg.setupAt);
         ui.setupUse = ui.cfg.setupUse;
         ui.setupRoute = ui.cfg.setupRoute;
-        ui.setupAi = ui.cfg.setupAi == kGuideClaude || ui.cfg.setupAi == kGuideOpenAI || ui.cfg.setupAi == kSetupLocal ? ui.cfg.setupAi : kGuideGemini;
+        ui.setupAi = ui.cfg.setupAi == kGuideClaude || ui.cfg.setupAi == kGuideOpenAI || ui.cfg.setupAi == kSetupLocal || ui.cfg.setupAi == kSetupOther ? ui.cfg.setupAi : kGuideGemini;
     }
     double lastAutosave = 0;
     setBetaKey(ui.cfg.betaKey);
@@ -3849,7 +3960,7 @@ int main() {
 
     std::thread capThread(captureLoop), workThread(workerLoop), earThread(earLoop), screenThread(screenLoop);
     std::thread keyThread([] {  // global hotkeys (Windows): checked every 8 ms whatever the window is doing
-        bool talkWas = false, stopWas = false, cancelWas = false, overlayWas = false, screenWas = false;
+        bool talkWas = false, stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false;
         PttInput ptt;
         while (g.running) {
             if (kGlobalHotkey) {
@@ -3868,6 +3979,7 @@ int main() {
                 press(g.cancelKey, cancelWas, g.cancelPresses);
                 press(g.overlayKey, overlayWas, g.overlayPresses);
                 press(g.screenKey, screenWas, g.screenPresses);
+                press(g.listenKey, listenWas, g.listenPresses);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
@@ -3980,6 +4092,7 @@ int main() {
     std::future<std::pair<bool, std::string>> keyJobs[kGuideCount];
     double spendBaseDollars = 0, spendBaseFish = 0;
     long long spendBaseDeepl = 0, spendBaseMicrosoft = 0;
+    double spendBaseListen = 0, stillSeen = nowSeconds();
     std::string lastErrorSeen, lastListenErrorSeen;  // a new problem: look at the status pages again
     bool vrSentShowMe = true;
     unsigned previewTex = 0;
@@ -4014,6 +4127,7 @@ int main() {
             ui.heardText = g.heardText;
             ui.sentText = g.sentText;
             ui.meaningText = !g.sentText.empty() && g.meaningFor == withoutTags(g.sentText) ? g.meaningText : std::string();
+            ui.meaningProblem = ui.cfg.showMeaning && !g.sentText.empty() && g.meaningFor == withoutTags(g.sentText) ? g.meaningProblem : std::string();
             ui.delivery = g.delivery;
             ui.qualityNote = g.qualityNote;
             ui.translateVia = g.translateVia;
@@ -4154,13 +4268,14 @@ int main() {
         // ---- Features page: keys and the moment to cancel
         g.realVoiceKey = ui.cfg.fx.realVoiceKey;
         g.stopKey = ui.cfg.fx.stopKey;
+        g.listenKey = ui.cfg.fx.listenKey;
         g.cancelKey = ui.cfg.fx.previewMs > 0 ? ui.cfg.fx.cancelKey : 0;
         g.overlayKey = ui.cfg.fx.overlayKey;
         g.screenKey = ui.cfg.screen.on ? ui.cfg.screen.key : 0;
         g.keepHistory = ui.cfg.fx.keepHistory;
         g.earGain = ui.cfg.fx.earVolume;
         if (!kGlobalHotkey) {
-            static bool stopWas = false, cancelWas = false, overlayWas = false, screenWas = false;
+            static bool stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false;
             g.realVoice = !ui.binding && keyDown(ui.cfg.fx.realVoiceKey);
             auto press = [&ui](int key, bool& was, std::atomic<int>& count) {
                 const bool down = !ui.binding && keyDown(key);
@@ -4171,8 +4286,13 @@ int main() {
             press(g.cancelKey, cancelWas, g.cancelPresses);
             press(ui.cfg.fx.overlayKey, overlayWas, g.overlayPresses);
             press(g.screenKey, screenWas, g.screenPresses);
+            press(ui.cfg.fx.listenKey, listenWas, g.listenPresses);
         }
         if (g.stopPresses.exchange(0) > 0) { stopSpeaking(); notice("Stopped speaking"); }
+        if (g.listenPresses.exchange(0) % 2 == 1) {
+            ui.cfg.listen.on = !ui.cfg.listen.on;
+            notice(ui.cfg.listen.on ? "Listen is on" : "Listen is off");
+        }
         if (g.cancelPresses.exchange(0) > 0) {
             g.cancelPending = true;
             notice(ui.pendingSay.empty() ? "Nothing to cancel" : "Cancelled");
@@ -4184,10 +4304,41 @@ int main() {
         }
         ui.listen = gListen.state();
 
+        // ---- Listen left on with nobody there: a warning in the captions, then it switches itself off.
+        // A sign of you: a key or the mouse, your own voice being recorded, the headset moving, the controller button.
+        {
+            static bool warned = false;
+            const double nowS = nowSeconds();
+            const Settings& c = ui.cfg;
+#ifdef _WIN32
+            LASTINPUTINFO in{sizeof(in), 0};
+            if (GetLastInputInfo(&in) && GetTickCount() - in.dwTime < 5000) stillSeen = nowS;
+#endif
+            const bool hearsHere = c.listen.hearWith == 3 || (c.listen.hearWith == 0 && c.runMode == kModeLocal);
+            const bool costs = !hearsHere || c.captionService() != kLocal;  // all on this PC: nothing to save
+            if (ui.recording || ui.vr.buttonDown || ui.vr.worn || !c.listen.on || c.stillMinutes <= 0 || !costs) stillSeen = nowS;
+            const double away = nowS - stillSeen, limit = c.stillMinutes * 60.0;
+            if (away < limit) {
+                warned = false;
+            } else if (!warned) {
+                warned = true;
+                gListen.addScreenCaption(T("Still there? Listen switches off in a minute. Move the mouse or press a key to keep it on."), "");
+            } else if (away >= limit + 60.0) {
+                warned = false;
+                stillSeen = nowS;
+                ui.cfg.listen.on = false;
+                char b[240];
+                std::snprintf(b, sizeof(b), TF("Listen switched itself off after %d minutes with no sign of you, so it doesn't use credits for nobody."), c.stillMinutes);
+                if (ui.spendAlert.empty()) ui.spendAlert = b;
+                logLine("Listen switched itself off after " + std::to_string(c.stillMinutes) + " minutes with no key, mouse, headset movement or talking.");
+            }
+        }
+
         // ---- who you're talking to: chosen, or Auto = the last person who spoke, by their voice
         {
             int id;
             while (gVr.takeMenuPress(id)) {  // a button in the SteamVR menu
+                stillSeen = nowSeconds();
                 Settings& c = ui.cfg;
                 if (id >= kMenuTalk && id < kMenuTalk + kTalkCount) {
                     c.talkingTo = id - kMenuTalk;
@@ -4892,18 +5043,19 @@ int main() {
         {   // "Which means" just switched on: the line already showing gets its meaning too, not only the next ones.
             static bool hadMeaning = ui.cfg.showMeaning;
             if (ui.cfg.showMeaning && !hadMeaning) {
-                std::string line, toCode, mineCode;
+                std::string line, toCode, mineCode, said;
                 bool have = false;
                 {
                     std::lock_guard<std::mutex> lk(g.mtx);
+                    said = g.heardText;
                     line = withoutTags(g.sentText);
                     toCode = g.sentTo;
                     mineCode = g.sentMine;
-                    have = g.meaningFor == line;
+                    have = g.meaningFor == line && g.meaningProblem.empty();
                 }
                 const Language* to = findLanguage(toCode);
                 const Language* mine = findLanguage(mineCode);
-                if (!have && !line.empty() && to && mine && to != mine) checkMeaning(ui.cfg, line, *to, *mine);
+                if (!have && !line.empty() && to && mine && to != mine) checkMeaning(ui.cfg, line, *to, *mine, said);
             }
             hadMeaning = ui.cfg.showMeaning;
         }
@@ -5328,6 +5480,22 @@ int main() {
                     logLine("ElevenLabs has no credits left: switched off talking and listening.");
                 }
                 if (!none) said = false;
+            }
+            // Listen's own limit: the sound it has sent to a paid service this session (both ways of hearing counted).
+            {
+                const UseTotals used = useSession();
+                long long ms = 0;
+                for (int s : {int(kUseEleven), int(kUseFish)}) ms += used.by[s][kUseCaptions].audioMs + used.by[s][kUseLive].audioMs;
+                const double minutes = double(ms) / 60000.0;
+                if (act.spendOk) spendBaseListen = minutes;
+                if (ui.cfg.spendWarn && ui.cfg.listenCapMinutes > 0 && ui.cfg.listen.on && ui.spendAlert.empty() &&
+                    minutes - spendBaseListen >= double(ui.cfg.listenCapMinutes)) {
+                    char b[240];
+                    std::snprintf(b, sizeof(b), TF("Listen has sent %d minutes of sound this session, your limit, and was switched off."), int(minutes));
+                    ui.spendAlert = b;
+                    ui.cfg.listen.on = false;
+                    logLine("Listen's limit reached: " + std::to_string(int(minutes)) + " minutes of sound sent this session. Switched Listen off.");
+                }
             }
             const bool dollarsOver = ui.sessionDollars - spendBaseDollars >= double(ui.cfg.spendDollars);
             const bool fishOver = ui.sessionFish - spendBaseFish >= double(ui.cfg.spendFish);

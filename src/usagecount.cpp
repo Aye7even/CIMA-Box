@@ -33,7 +33,7 @@ UseAmount UseTotals::service(int s) const {
 
 namespace {
 
-const char* const kServiceKeys[kUseServices] = {"elevenlabs", "claude", "gemini", "openai", "deepl", "microsoft", "local", "fish"};
+const char* const kServiceKeys[kUseServices] = {"elevenlabs", "claude", "gemini", "openai", "deepl", "microsoft", "local", "fish", "other_ai"};
 const char* const kFeatureKeys[kUseFeatures] = {"my_voice", "captions", "live", "check", "ear", "changer", "other"};
 
 std::mutex gMx;
@@ -122,6 +122,19 @@ UseTotals useDays(int days) {
             for (int f = 0; f < kUseFeatures; ++f) t.by[s][f].add(it->second.by[s][f]);
     }
     return t;
+}
+
+std::vector<UseAmount> useEachDay(int service, int days) {
+    days = std::max(1, days);
+    std::vector<UseAmount> each(size_t(days), UseAmount{});
+    if (service < 0 || service >= kUseServices) return each;
+    const std::time_t now = std::time(nullptr);
+    std::lock_guard<std::mutex> lk(gMx);
+    for (int d = 0; d < days; ++d) {
+        const auto it = gDays.find(dayOf(now - std::time_t(d) * 86400));
+        if (it != gDays.end()) each[size_t(days - 1 - d)] = it->second.service(service);
+    }
+    return each;
 }
 
 std::vector<UseRecent> useRecent(int service) {
