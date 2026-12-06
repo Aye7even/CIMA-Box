@@ -31,11 +31,11 @@ namespace {
 
 // OmniVoice (k2-fsa): the makers' own model, converted for ONNX Runtime by tools/omnivoice. Three parts: works out
 // the speech, reads a voice recording, makes the sound.
-const char* const kOmniUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-omnivoice-win-x64.zip";
+const char* const kOmniUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-omnivoice-win-x64.zip";
 // The numbers of its speech part are bigger than one file of a release may be (2 GB), so they come in two pieces
 // that are put back together here as speech.onnx.data.
-const char* const kOmniPieces[2] = {"https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-omnivoice-speech.part1",
-                                    "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-omnivoice-speech.part2"};
+const char* const kOmniPieces[2] = {"https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-omnivoice-speech.part1",
+                                    "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-omnivoice-speech.part2"};
 const char* const kOmniFiles[3] = {"speech.onnx", "listen.onnx", "sound.onnx"};
 namespace o {
 const int kLayers = 8;        // codes for each moment of sound

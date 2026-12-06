@@ -7,8 +7,9 @@
 #include "http.h"
 #include "usagecount.h"
 
-enum TranslateService { kMyMemory = 0, kDeepL = 1, kClaude = 2, kGemini = 3, kOpenAI = 4, kLocal = 5, kMicrosoft = 6, kOtherAi = 7 };
+enum TranslateService { kMyMemory = 0, kDeepL = 1, kClaude = 2, kGemini = 3, kOpenAI = 4, kLocal = 5, kMicrosoft = 6, kOtherAi = 7, kNiutrans = 8 };
 // kLocal: a model on this PC (localai.h). kMicrosoft: Microsoft Translator (Azure), with your own key.
+// kNiutrans: NiuTrans, a backup only (never the service picked), named here for checkServiceKey.
 // kOtherAi: any AI service with an OpenAI-style address (DeepSeek, Qwen, GLM, Kimi...), with your own key.
 // Claude, Gemini or OpenAI: the services that word things like a person (styles, dialects, slang).
 inline bool isAiService(int s) { return s == kClaude || s == kGemini || s == kOpenAI || s == kLocal || s == kOtherAi; }
@@ -48,6 +49,7 @@ struct TranslateSetup {
     int purpose = kForOther;  // AiPurpose: only counted (aiCounts), it changes nothing in the request
     std::string deeplKey, claudeKey, geminiKey, openaiKey;
     std::string msKey, msRegion;  // Microsoft Translator (optional backup); region only for regional resources
+    std::string niuKey;           // NiuTrans (optional backup, reached from mainland China)
     // A model on this PC (kLocal): where it answers and the key it wants, while it's loaded
     // (empty otherwise; then localNote says why: "Loading the model", "Download a model first"...).
     std::string localUrl, localKey, localModel, localNote;
@@ -116,7 +118,7 @@ const Language* findLanguage(const std::string& code);
 
 // Use one Translator per thread.
 // Tries a key with the smallest possible request. msg says what happened, in plain words.
-// service: kDeepL, kClaude, kGemini or kOpenAI. Blocks for up to ~20 s, so run it off the UI thread.
+// service: kDeepL, kNiutrans, kClaude, kGemini or kOpenAI. Blocks for up to ~20 s, so run it off the UI thread.
 bool checkServiceKey(int service, const std::string& key, std::string& msg);
 
 // kOtherAi: the models a key can use at an address (not every service lists them), and one tiny request to

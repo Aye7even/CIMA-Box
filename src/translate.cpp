@@ -461,6 +461,46 @@ bool microsoft(Http& http, const std::string& key, const std::string& region, co
     return !out.empty();
 }
 
+// NiuTrans (niutrans.com), an optional backup that is reached from mainland China: one key and a free
+// allowance each day. `languageRefused`: it doesn't do this language, so the next backup should.
+// shortcut: its letters aren't counted on the Usage page; give it a UseService when people need the numbers.
+bool niutrans(Http& http, const std::string& key, const std::string& text, const Language* from, const Language& to,
+              std::string& out, std::string& err, bool& languageRefused) {
+    languageRefused = false;
+    if (key.empty()) { err = "No NiuTrans key"; return false; }
+    const std::string payload =
+        json({{"from", from ? from->code : "auto"}, {"to", to.code}, {"apikey", key}, {"src_text", text}}).dump();
+    HttpRequest r;
+    r.url = "https://api.niutrans.com/NiuTransServer/translation";
+    r.headers = {"Content-Type: application/json"};
+    r.body = &payload;
+    r.timeoutSec = 15;
+    long status = 0;
+    std::string body;
+    if (!http.perform(r, status, body, err)) return false;
+    const json j = json::parse(body, nullptr, false);
+    if (j.is_object() && j.contains("tgt_text") && j["tgt_text"].is_string()) {
+        out = j["tgt_text"].get<std::string>();
+        while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+        if (out.empty()) err = "Unexpected NiuTrans response";
+        return !out.empty();
+    }
+    std::string code;  // sent as text ("13001")
+    if (j.is_object() && j.contains("error_code"))
+        code = j["error_code"].is_string() ? j["error_code"].get<std::string>() : j["error_code"].dump();
+    if (code == "13005") {  // already in that language
+        out = text;
+        return true;
+    }
+    languageRefused = code == "13007";
+    err = code == "13001"   ? "NiuTrans: the key was refused, or today's free characters are used up"
+          : code == "10001" ? "NiuTrans: too many requests right now"
+          : code == "10003" ? "NiuTrans: the line is too long"
+          : code == "13007" ? "NiuTrans doesn't translate this language"
+                            : "NiuTrans " + (code.empty() ? std::to_string(status) : code);
+    return false;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- AI services (Claude, Gemini, OpenAI)
@@ -2352,6 +2392,7 @@ void Translator::warm(const TranslateSetup& st, const Language* from, const Lang
     const std::string msUrl = "https://api.cognitive.microsofttranslator.com/languages?api-version=3.0";
     const std::string deeplOrFreeUrl = !st.deeplKey.empty() ? deeplHost(st.deeplKey) + "/v2/languages"
                                        : !st.msKey.empty()  ? msUrl
+                                       : !st.niuKey.empty() ? std::string("https://api.niutrans.com/")
                                                             : std::string("https://api.mymemory.translated.net/");
     if (!isAiService(st.service)) {
         if (st.service == kDeepL && st.deeplKey.empty()) return;
@@ -2432,6 +2473,11 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
             if (microsoft(http, st.msKey, st.msRegion, text, from, to, out, err, refused)) { via = "Microsoft"; return true; }
             if (!refused && problem.empty()) problem = err;
         }
+        if (deeplFirst && !st.niuKey.empty()) {
+            bool refused = false;
+            if (niutrans(http, st.niuKey, text, from, to, out, err, refused)) { via = "NiuTrans"; return true; }
+            if (!refused && problem.empty()) problem = err;
+        }
         if (!withFree) {
             if (!problem.empty()) err = problem;
             return false;
@@ -2461,7 +2507,7 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
         const std::string hk = healthKey(st);
         // Something quick to fall back on if the AI is late: DeepL, Microsoft, or Free while it has some
         // left today.
-        const bool backupReady = !st.deeplKey.empty() || !st.msKey.empty() || (freeFrom && !freeUsedUp());
+        const bool backupReady = !st.deeplKey.empty() || !st.msKey.empty() || !st.niuKey.empty() || (freeFrom && !freeUsedUp());
         if (!st.backupOnly.empty()) {  // the AI already had its chance at this line (see translateLines)
             if (deeplOrFree(true)) {
                 via += " (" + st.backupOnly + ")";
@@ -2491,7 +2537,7 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
         // line the same for everyone (the masculine way, where a language has to pick), and a short
         // reply is where that shows ("I'm good").
         const bool plainLosesGender = st.speaker == kGenderWoman || st.speaker == kGenderNonbinary || st.listener == kListenerWoman;
-        if (st.shortToPlain && !multi && !plainLosesGender && st.deeplWords.empty() && (!st.deeplKey.empty() || !st.msKey.empty()) && fewWords(text, 3)) {
+        if (st.shortToPlain && !multi && !plainLosesGender && st.deeplWords.empty() && (!st.deeplKey.empty() || !st.msKey.empty() || !st.niuKey.empty()) && fewWords(text, 3)) {
             if (deeplOrFree(true, false)) {
                 wordsGender = 0;
                 via += " (short line)";
@@ -2588,7 +2634,7 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
         bool declined = false;  // it gave something other than the line (held back on it) at least once
         // Its line didn't look right (see oddAnswer) and DeepL or Microsoft can take it: kept here in
         // case they can't after all, so the line is still said.
-        const bool plainReady = !st.deeplKey.empty() || !st.msKey.empty();
+        const bool plainReady = !st.deeplKey.empty() || !st.msKey.empty() || !st.niuKey.empty();
         std::string oddOut;
         wordsGender = 0;
         // A second copy of a slow request: same AI, same model, same instructions, on a connection of
@@ -2761,6 +2807,10 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
             if (!st.msKey.empty() && !backupStop &&
                 microsoft(h, st.msKey, st.msRegion, text, from, to, backupOut, backupErr, refused)) {
                 backupVia = "Microsoft";
+                return true;
+            }
+            if (!st.niuKey.empty() && !backupStop && niutrans(h, st.niuKey, text, from, to, backupOut, backupErr, refused)) {
+                backupVia = "NiuTrans";
                 return true;
             }
             if (backupStop) return false;
@@ -2965,6 +3015,13 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
                 return true;
             }
         }
+        if (!st.niuKey.empty()) {
+            bool niuRefused = false;
+            if (niutrans(http, st.niuKey, text, from, to, out, err, niuRefused)) {
+                via = "NiuTrans (Microsoft doesn't do " + std::string(to.name) + ")";
+                return true;
+            }
+        }
         if (freeFrom && myMemory(http, text, *freeFrom, to, out, err)) {
             via = "Free (Microsoft doesn't do " + std::string(to.name) + ")";
             return true;
@@ -2988,6 +3045,13 @@ bool Translator::translate(const TranslateSetup& st, const std::string& text, co
                 return true;
             }
         }
+        if (!st.niuKey.empty()) {
+            bool niuRefused = false;
+            if (niutrans(http, st.niuKey, text, from, to, out, err, niuRefused)) {
+                via = "NiuTrans (DeepL doesn't do " + std::string(to.name) + ")";
+                return true;
+            }
+        }
         if (!freeFrom) {
             err = "DeepL doesn't translate " + std::string(to.name) +
                   ". Pick the spoken language so the free service can, or pick another language.";
@@ -3007,7 +3071,7 @@ bool Translator::checkBack(const TranslateSetup& st, const std::string& text, co
     const ScopedUseFeature feature(kUseCheck);
     via.clear();
     std::string problem;
-    const bool spareFree = st.service == kMyMemory && (!st.msKey.empty() || !st.deeplKey.empty());
+    const bool spareFree = st.service == kMyMemory && (!st.msKey.empty() || !st.deeplKey.empty() || !st.niuKey.empty());
     if (!freeUsedUp() && !spareFree) {
         if (myMemory(http, text, from, to, out, err)) { via = "Free"; return true; }
         problem = err;
@@ -3015,6 +3079,11 @@ bool Translator::checkBack(const TranslateSetup& st, const std::string& text, co
     if (!st.msKey.empty()) {
         bool refused = false;
         if (microsoft(http, st.msKey, st.msRegion, text, &from, to, out, err, refused)) { via = "Microsoft"; return true; }
+        if (problem.empty()) problem = err;
+    }
+    if (!st.niuKey.empty()) {
+        bool refused = false;
+        if (niutrans(http, st.niuKey, text, &from, to, out, err, refused)) { via = "NiuTrans"; return true; }
         if (problem.empty()) problem = err;
     }
     if (!st.deeplKey.empty()) {
@@ -3090,7 +3159,7 @@ bool Translator::translateLines(const TranslateSetup& st, const std::vector<std:
     // It only ran late: asking the same AI again line by line would cost as much again and take
     // longer still. The quick backups do the lines instead, or, with none, they stay as they were.
     if (e.find("too slow") != std::string::npos) {
-        const bool quick = !st.deeplKey.empty() || !st.msKey.empty() || !freeUsedUp();
+        const bool quick = !st.deeplKey.empty() || !st.msKey.empty() || !st.niuKey.empty() || !freeUsedUp();
         if (!quick) {
             err = e;
             return true;
@@ -3115,6 +3184,17 @@ bool checkServiceKey(int service, const std::string& rawKey, std::string& msg) {
     while (!key.empty() && std::isspace(static_cast<unsigned char>(key.front()))) key.erase(key.begin());
     if (key.empty()) { msg = "Paste a key first."; return false; }
     Http http;
+    if (service == kNiutrans) {  // it has nothing to ask but a translation: one word
+        const Language *en = findLanguage("en"), *zh = findLanguage("zh");
+        std::string out;
+        bool refused = false;
+        if (en && zh && niutrans(http, key, "Hello", en, *zh, out, msg, refused)) {
+            msg = "It works.";
+            return true;
+        }
+        if (msg.rfind("NiuTrans", 0) != 0) msg = "Couldn't reach the service. Check your internet connection.";
+        return false;
+    }
     HttpRequest r;
     std::string payload;
     if (service == kDeepL) {

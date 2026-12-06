@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // The pack is put together by CIMA Box's own release build and attached to every release.
-const char* const kPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-voicematch-win-x64.zip";
+const char* const kPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-voicematch-win-x64.zip";
 const char* const kLibrary = "onnxruntime.dll";
 const char* const kVoiceModel = "voice.onnx";  // sound -> what the voice sounds like (256 numbers)
 const char* const kMatchModel = "match.onnx";  // speech + its voice + the wanted voice -> speech in the wanted voice

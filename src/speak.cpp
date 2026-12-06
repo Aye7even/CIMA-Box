@@ -26,14 +26,14 @@ namespace fs = std::filesystem;
 namespace {
 
 // The pack is put together by CIMA Box's own release build and attached to every release.
-const char* const kPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-speak-win-x64.zip";
+const char* const kPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-speak-win-x64.zip";
 const char* const kLibrary = "sherpa-onnx-c-api.dll";
 // The model's files, in the order of the settings they go into.
 const char* const kFiles[7] = {"duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx",
                                "vocoder.int8.onnx",            "tts.json",               "unicode_indexer.bin", "voice.bin"};
 // The Chinese voice: MeloTTS (Chinese with English words, MIT), unpacked into its own folder inside the
 // pack's. Kokoro was tried first and took twice as long as the line lasts on a PC that's running a game.
-const char* const kChineseUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-speak-zh-win-x64.zip";
+const char* const kChineseUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-speak-zh-win-x64.zip";
 const char* const kChineseDir = "zh";
 const int kChineseVoice = 0;  // it has one
 // The languages Supertonic 3 speaks. Chinese is Kokoro's; anything else stays with ElevenLabs.

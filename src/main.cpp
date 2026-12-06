@@ -207,6 +207,7 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.otherModel = j.value("other_ai_model", s.otherModel);
         s.msKey = j.value("microsoft_key", s.msKey);
         s.msRegion = j.value("microsoft_region", s.msRegion);
+        s.niuKey = j.value("niutrans_key", s.niuKey);
         s.aiBackup = j.value("ai_backup", s.aiBackup);
         s.localModel = j.value("local_model", s.localModel);
         s.localGpu = j.value("local_gpu", s.localGpu);
@@ -672,7 +673,7 @@ static std::string settingsJson(const Settings& s) {
         {"claude_key", s.claudeKey}, {"gemini_key", s.geminiKey}, {"claude_model", s.claudeModel},
         {"gemini_model", s.geminiModel}, {"openai_key", s.openaiKey}, {"openai_model", s.openaiModel},
         {"other_ai_provider", s.otherProvider}, {"other_ai_url", s.otherUrl}, {"other_ai_model", s.otherModel}, {"other_ai_keys", otherAiKeys},
-        {"microsoft_key", s.msKey}, {"microsoft_region", s.msRegion}, {"ai_backup", s.aiBackup},
+        {"microsoft_key", s.msKey}, {"microsoft_region", s.msRegion}, {"niutrans_key", s.niuKey}, {"ai_backup", s.aiBackup},
         {"local_model", s.localModel}, {"local_gpu", s.localGpu}, {"local_nvidia", s.localNvidia}, {"local_on_decline", s.localOnDecline}, {"ai_stream", s.aiStream}, {"ai_priority", s.aiPriority},
         {"short_to_plain", s.shortToPlain}, {"remember_lines", s.rememberLines}, {"show_meaning", s.showMeaning}, {"early_translate", s.earlyTranslate}, {"speak_sentences", s.speakSentences},
         {"speech_level", s.speechLevel}, {"custom_style", s.customStyle}, {"persona", s.persona},
@@ -1083,6 +1084,7 @@ static TranslateSetup translateSetup(const Settings& s, bool speaking = true) {
     t.otherModel = s.otherModel;
     t.msKey = s.msKey;
     t.msRegion = s.msRegion;
+    t.niuKey = s.niuKey;
     t.aiBackup = s.aiBackup;
     t.localOnDecline = s.localOnDecline;
     t.stream = s.aiStream;
@@ -3691,7 +3693,7 @@ static std::string usingLine(const Settings& c) {
     std::string keys;
     for (const auto& k : {std::make_pair("ElevenLabs", &c.apiKey), std::make_pair("DeepL", &c.deeplKey),
                           std::make_pair("Claude", &c.claudeKey), std::make_pair("Gemini", &c.geminiKey),
-                          std::make_pair("OpenAI", &c.openaiKey), std::make_pair("Other AI", &c.otherKey()), std::make_pair("Microsoft", &c.msKey)})
+                          std::make_pair("OpenAI", &c.openaiKey), std::make_pair("Other AI", &c.otherKey()), std::make_pair("Microsoft", &c.msKey), std::make_pair("NiuTrans", &c.niuKey)})
         if (!k.second->empty()) keys += (keys.empty() ? "" : ", ") + std::string(k.first);
     line += " Keys: " + (keys.empty() ? std::string("none") : keys) + ". AI time limit " +
             std::to_string(c.aiTimeoutMs / 1000) + "." + std::to_string(c.aiTimeoutMs % 1000 / 100) + " s.";
@@ -5109,11 +5111,12 @@ int main() {
             ui.cfg.setupRoute = ui.setupRoute;
             ui.cfg.setupAi = ui.setupAi;
         }
-        // "Check key" for DeepL, Gemini, Claude and OpenAI: a tiny request in the background.
+        // "Check key" for DeepL, NiuTrans, Gemini, Claude and OpenAI: a tiny request in the background.
         if (act.checkKey >= kGuideDeepL && act.checkKey < kGuideCount && ui.keyCheck[act.checkKey] != kChecking) {
             const int g = act.checkKey;
-            const int service = g == kGuideDeepL ? kDeepL : g == kGuideClaude ? kClaude : g == kGuideOpenAI ? kOpenAI : kGemini;
+            const int service = g == kGuideDeepL ? kDeepL : g == kGuideNiu ? kNiutrans : g == kGuideClaude ? kClaude : g == kGuideOpenAI ? kOpenAI : kGemini;
             const std::string key = g == kGuideDeepL    ? ui.cfg.deeplKey
+                                    : g == kGuideNiu    ? ui.cfg.niuKey
                                     : g == kGuideClaude ? ui.cfg.claudeKey
                                     : g == kGuideOpenAI ? ui.cfg.openaiKey
                                                         : ui.cfg.geminiKey;
@@ -5130,7 +5133,7 @@ int main() {
                 const auto r = keyJobs[g].get();
                 ui.keyCheck[g] = r.first ? kCheckGood : kCheckBad;
                 ui.keyCheckMsg[g] = r.second;
-                logLine(std::string(g == kGuideDeepL ? "DeepL" : g == kGuideClaude ? "Claude" : g == kGuideOpenAI ? "OpenAI" : "Gemini") +
+                logLine(std::string(g == kGuideDeepL ? "DeepL" : g == kGuideNiu ? "NiuTrans" : g == kGuideClaude ? "Claude" : g == kGuideOpenAI ? "OpenAI" : "Gemini") +
                         " key check: " + r.second);
             }
         if (act.openLog) {

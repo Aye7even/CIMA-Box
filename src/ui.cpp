@@ -1168,7 +1168,7 @@ void translationService(Settings& c, bool forCaptions) {
     toggleRow("Remember repeated lines", &c.rememberLines);
     note("A short line this AI already translated, with the same settings, is answered at once and costs nothing. It comes out "
          "the same way every time, whatever the conversation around it. Forgotten when CIMA Box closes.");
-    if (!c.deeplKey.empty() || !c.msKey.empty()) {
+    if (!c.deeplKey.empty() || !c.msKey.empty() || !c.niuKey.empty()) {
         toggleRow("Short lines skip the AI", &c.shortToPlain);
         note("Lines of one to three words go straight to DeepL or Microsoft: much faster, but in the standard language, without "
              "your dialect or speech level.");
@@ -2023,6 +2023,7 @@ const Findable kFindables[] = {
     {"AI translation per session (US$)", kPageSettings, "Accounts", "spending limit ai tokens dollars cost session", nullptr},
     {"Fish Audio per session (US$)", kPageSettings, "Accounts", "spending limit fish audio dollars cost session", nullptr},
     {"DeepL letters per session", kPageSettings, "Accounts", "spending limit deepl letters characters cost session", nullptr},
+    {"NiuTrans key (optional)", kPageSettings, "Accounts", "niutrans backup translator china free key deepl blocked", nullptr},
     {"Microsoft letters per session", kPageSettings, "Accounts", "spending limit microsoft azure letters characters cost session", nullptr},
     {"Stop talking and listening at the limit", kPageSettings, "Accounts", "spending limit stop cut off", TOGGLE(spendStop)},
     {"Switch Listen off when I'm away", kPageSettings, "Accounts", "still listening there away idle afk forgot left on credits save auto off", nullptr},
@@ -3851,6 +3852,9 @@ void settingsPage(UiModel& m, UiActions& act) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##msregion", T("Region, only if Azure shows one (like westus)"), &c.msRegion);
     }
+    apiKeyField("NiuTrans key (optional)", "##niukey", c.niuKey, m.showKey,
+                "A free backup for where DeepL can't be reached, such as mainland China. A free allowance every day.");
+    guideLink(m, kGuideNiu);
     gap(0.2f);
     toggleRow("Show keys", &m.showKey);
     if (section("##otherai", "More AI services", "GLM, DeepSeek, Qwen, SiliconFlow and Kimi: for where the three above can't be reached, such as mainland China")) {
@@ -4556,6 +4560,13 @@ const KeyGuideText kKeyGuides[kGuideCount] = {
       "If Check key says there's no credit, click Add credits. The Build plan starts at $5, which lasts a long time.",
       "Need the key again, or a new one? Click API Keys in the left menu, then Create new secret key at the top right."},
      {kPicOpenAI1, kPicOpenAI2, kPicOpenAI3, kPicOpenAI4, kPicOpenAI5}, {1, 2, 3, 4, 5}},
+    {"NiuTrans", "https://niutrans.com/", "niutrans.com", nullptr, nullptr,
+     {"The site is in Chinese; your browser can translate it. Click 免费注册 (free sign-up) at the top right and make an account.",
+      "Add your phone number to the account. The key isn't shown without one.",
+      "Open 控制台 (the console), then 个人中心 (your account page).",
+      "Under 翻译API, show the API key and copy it.",
+      nullptr},
+     {-1, -1, -1, -1, -1}, {0, 0, 0, 0, 0}},
 };
 
 // A small rounded label, like "Required" or "Highly recommended".
@@ -4648,9 +4659,10 @@ void keyGuide(UiModel& m, UiActions& act, int which, bool inSetup) {
     gap(0.3f);
 }
 
-// The key box with "Check key" and what the check found, for DeepL, Gemini, Claude or OpenAI.
+// The key box with "Check key" and what the check found, for DeepL, NiuTrans, Gemini, Claude or OpenAI.
 void keyBox(UiModel& m, UiActions& act, int which, std::string& key, const char* id) {
     fieldLabel(which == kGuideDeepL    ? "DeepL API key"
+               : which == kGuideNiu    ? "NiuTrans API key"
                : which == kGuideClaude ? "Claude API key"
                : which == kGuideOpenAI ? "OpenAI API key"
                                        : "Gemini API key");
@@ -4899,14 +4911,48 @@ void setupKey(UiModel& m, UiActions& act) {
 }
 
 void setupDeepL(UiModel& m, UiActions& act) {
-    if (m.cfg.runMode == kModeLocal) chip("Optional", kMuted);
+    Settings& c = m.cfg;
+    if (c.runMode == kModeLocal) chip("Optional", kMuted);
     else chip("Highly recommended", kBusy);
-    setupTitle("Add DeepL", "Fast, reliable translations, and the backup CIMA Box uses whenever the AI is slow or busy. "
-                            "The free plan is plenty for chatting.");
-    note("Without it, the backup is a free translator with a small daily limit and rougher wording.", kText);
+    setupTitle("Add a backup translator", "Fast, plain translations, and what CIMA Box uses whenever the AI is slow or busy. "
+                                          "You only need one, and each has a free plan.");
+    note("Without one, the backup is a free translator with a small daily limit and rougher wording.", kText);
     gap(0.4f);
-    keyGuide(m, act, kGuideDeepL, true);
-    keyBox(m, act, kGuideDeepL, m.cfg.deeplKey, "##setupdeepl");
+    if (setupCard("##bdeepl", kIconLogo + kLogoDeepL, "DeepL", "Accurate, textbook wording. 500,000 characters a month free.",
+                  m.setupBackup == kGuideDeepL, false))
+        m.setupBackup = kGuideDeepL;
+    if (setupCard("##bms", kIconLogo + kLogoMicrosoft, "Microsoft Translator",
+                  "2 million characters a month free, in 100+ languages. Needs a Microsoft Azure account.",
+                  m.setupBackup == kSetupMicrosoft, false))
+        m.setupBackup = kSetupMicrosoft;
+    if (setupCard("##bniu", kIconBubbles, "NiuTrans",
+                  "For where DeepL can't be reached, such as mainland China. A free allowance every day. Needs a phone number.",
+                  m.setupBackup == kGuideNiu, false))
+        m.setupBackup = kGuideNiu;
+    gap(0.3f);
+    if (m.setupBackup == kSetupMicrosoft) {  // a key and, for some accounts, a region
+        ImGui::TextColored(kMuted, "%s", T("Website:"));
+        ImGui::SameLine();
+        ImGui::TextUnformatted("portal.azure.com");
+        if (button("Open the page", true)) act.openUrl = "https://portal.azure.com/";
+        gap(0.3f);
+        setupStepLine(1, "Sign in (or make a free Azure account), then search for Translator and create one on the free tier (F0).");
+        setupStepLine(2, "Open it, then Keys and Endpoint in the left menu.");
+        setupStepLine(3, "Copy Key 1. If a region is shown under it (like westus), you'll need that too.");
+        setupStepLine(4, "Paste the key in the box below.");
+        gap(0.3f);
+        fieldLabel("Microsoft Translator key");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##setupms", T("Paste it here"), &c.msKey, m.showKey ? 0 : ImGuiInputTextFlags_Password);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##setupmsregion", T("Region, only if Azure shows one (like westus)"), &c.msRegion);
+    } else if (m.setupBackup == kGuideNiu) {
+        keyGuide(m, act, kGuideNiu, true);
+        keyBox(m, act, kGuideNiu, c.niuKey, "##setupniu");
+    } else {
+        keyGuide(m, act, kGuideDeepL, true);
+        keyBox(m, act, kGuideDeepL, c.deeplKey, "##setupdeepl");
+    }
     toggleRow("Show keys", &m.showKey);
 }
 
@@ -5217,7 +5263,7 @@ void setupView(UiModel& m, UiActions& act) {
     const char* next = step == kStepDone ? "Start" : step == kStepLanguage ? "Continue" : "Next";
     bool canGo = true;
     if (step == kStepKey && m.cfg.runMode != kModeLocal && (m.cfg.runMode == kModeFish ? m.cfg.fishKey : m.cfg.apiKey).empty()) next = "Skip for now";
-    if (step == kStepDeepL && m.cfg.deeplKey.empty()) next = "Skip for now";
+    if (step == kStepDeepL && m.cfg.deeplKey.empty() && m.cfg.msKey.empty() && m.cfg.niuKey.empty()) next = "Skip for now";
     bool localStarted = false;
     for (const LocalModelState& ls : m.local.models) localStarted = localStarted || ls.stage != kModelNone;
     if (step == kStepAi && m.setupAi == kSetupLocal) { if (!localStarted) next = "Skip for now"; }

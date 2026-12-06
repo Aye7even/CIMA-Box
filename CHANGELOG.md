@@ -6,6 +6,11 @@ history, and the "What's new" window after an update) and becomes each GitHub re
 To release a version, add a section for it at the top: `## 2.7.0`, then one line per change
 starting with `- `. Write them for the people using the app: short, and only what they'd notice.
 
+## 3.2.2
+
+- New: NiuTrans, a free backup translator for where DeepL can't be reached, such as mainland China. One key, with a free allowance every day. In the setup and Settings > Accounts.
+- The setup's backup step lets you pick DeepL, Microsoft Translator or NiuTrans, with the steps for each.
+
 ## 3.2.1
 - New: more AI translation services, for where Claude, Gemini and OpenAI can't be reached, such as mainland China: DeepSeek, Qwen, GLM, Kimi and SiliconFlow. Pick one and paste its key, like the others. GLM has free models. In the translation service list, Settings > Accounts and the setup.
 - New: "Chatbox only, no voice". What you say is translated and shown above your avatar in VRChat, while people hear your own voice. Nothing is spent on speaking. A tile on Home, and My voice > Where it goes.

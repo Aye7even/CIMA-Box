@@ -26,10 +26,10 @@ namespace {
 
 // The packs are put together by CIMA Box's own release build and attached to every release.
 const char* const kPackUrl[4] = {
-    "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-hear-fast-win-x64.zip",
-    "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-hear-many-win-x64.zip",
-    "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-hear-apart-win-x64.zip",
-    "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-hear-card-win-x64.zip"};
+    "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-hear-fast-win-x64.zip",
+    "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-hear-many-win-x64.zip",
+    "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-hear-apart-win-x64.zip",
+    "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-hear-card-win-x64.zip"};
 const char* const kFolder[4] = {"fast", "many", "apart", "card"};
 // Many languages on the graphics card: whisper.cpp (MIT) built with Vulkan, and Whisper large-v3 turbo in its
 // own file format, compressed (574 MB).

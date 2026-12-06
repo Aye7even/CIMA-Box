@@ -32,7 +32,7 @@ namespace {
 
 // The pack is put together by CIMA Box's own release build and attached to every release, so the
 // app always asks its own project for it: one zip with the files below.
-std::string gPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/cimabox-clean-win-x64.zip";
+std::string gPackUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/cimabox-clean-win-x64.zip";
 #ifdef _WIN32
 const char* const kLibrary = "sherpa-onnx-c-api.dll";
 #else

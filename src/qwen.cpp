@@ -29,7 +29,7 @@ namespace {
 // llama.cpp's release with Qwen3-TTS and cloning from a recording's own words.
 const char* const kEngineTag = "v1.1.0";
 // The model files, converted from Alibaba's own by the release workflow and published with CIMA Box.
-const char* const kFilesUrl = "https://github.com/Aye7even/CIMA-Box/releases/latest/download/";
+const char* const kFilesUrl = "https://github.com/Aye7even/CIMA-Box/releases/download/v3.2.1/";
 
 const std::vector<QwenModel> kCatalog = {
     {"0.6b-q4", "Qwen3-TTS 0.6B", "Compact", "cimabox-qwen3-tts-0.6b-q4.gguf", "cimabox-qwen3-tts-0.6b-sound.gguf", 1.1, 3200,

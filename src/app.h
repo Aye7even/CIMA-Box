@@ -107,6 +107,7 @@ struct Settings {
     std::string deeplKey;
     std::string claudeKey, geminiKey, openaiKey;  // AI translation (natural, slang-aware)
     std::string msKey, msRegion;  // Microsoft Translator: an optional free backup (2 million characters a month)
+    std::string niuKey;           // NiuTrans: an optional free backup that is reached from mainland China
     bool aiBackup = true;         // with keys for two AIs, the other one covers lines the chosen one misses
     std::string claudeModel = "claude-haiku-5-5";
     std::string geminiModel = "gemini-3.5-flash-lite";
@@ -230,7 +231,8 @@ struct ScreenShot {
 };
 
 // The "how do I get this key?" guides, and their pictures (in this order in guide_data.h).
-enum KeyGuide { kGuideEleven = 0, kGuideDeepL, kGuideGemini, kGuideClaude, kGuideOpenAI, kGuideCount };
+enum KeyGuide { kGuideEleven = 0, kGuideDeepL, kGuideGemini, kGuideClaude, kGuideOpenAI, kGuideNiu, kGuideCount };
+constexpr int kSetupMicrosoft = 102;  // setupBackup: Microsoft Translator (a key and a region, no guide of its own)
 constexpr int kSetupOther = 101;  // setupAi: another AI service, by its address (DeepSeek, Qwen...)
 constexpr int kSetupLocal = 100;  // setupAi: no key, a model on this PC instead
 enum GuidePicture {
@@ -384,10 +386,11 @@ struct UiModel {
     int setupUse = 0;                        // SetupUse bits
     int setupRoute = kRouteNone;
     int setupAi = kGuideGemini;              // the AI picked in setup (kGuideGemini, kGuideClaude or kGuideOpenAI)
+    int setupBackup = kGuideDeepL;           // the backup translator picked in setup (kGuideDeepL, kGuideNiu or kSetupMicrosoft)
     GuidePic guidePics[kPicCount];
     int bigPicture = -1;                     // a guide picture shown large
     int guideOpen = -1;                      // Settings: a key guide shown in a window (KeyGuide)
-    int keyCheck[kGuideCount] = {};          // KeyCheck, for DeepL / Gemini / Claude / OpenAI ("Check key")
+    int keyCheck[kGuideCount] = {};          // KeyCheck, for DeepL / Gemini / Claude / OpenAI / NiuTrans ("Check key")
     std::string keyCheckMsg[kGuideCount];
 
     // interface-only state
