@@ -1396,6 +1396,24 @@ void unloadAndCloseButton(UiActions& act, float width) {
 
 // ---------------------------------------------------------------- the three stages
 
+// A controller button (SteamVR) as push to talk as well. Shown under My voice > Microphone and on the VR tab.
+void vrPttButton(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    toggleRow("A VR controller button too", &c.vr.pttButton);
+    if (!c.vr.pttButton) return;
+    const VrState& v = m.vr;
+    const char* state = !v.connected ? v.status.c_str() : v.button.empty() ? "Connecting to SteamVR" : v.button.c_str();
+    const ImVec4 sc = !v.connected ? kMuted : v.buttonDown ? kSignal : v.buttonBound ? kText : kBusy;
+    ImGui::TextColored(sc, "%s", T(state));
+    ImGui::BeginDisabled(!v.connected);
+    if (button("Pick the button")) act.openVrBindings = true;
+    ImGui::EndDisabled();
+    note(v.connected ? "Opens SteamVR's controller bindings for CIMA Box: choose \"Push to talk\" and press the button you want. "
+                       "The game still gets that button too, so pick one it doesn't use much (like a thumbstick click)."
+                     : "Start SteamVR, then pick the button here.");
+    toggleRow("Buzz when recording starts and stops", &c.vr.buzz);
+}
+
 void inputPanel(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     fieldLabel("Microphone");
@@ -1421,21 +1439,7 @@ void inputPanel(UiModel& m, UiActions& act) {
         if (segmented("##ptthow", kHow, 2, &how)) c.pttTap = how == 1;
         note(c.pttTap ? "Tap once to start recording and again to stop. Handy for long stories, or a VR button."
                       : "Records while you hold it down.");
-        // A controller button (SteamVR) as push to talk as well.
-        if (c.showAll || c.vr.pttButton) toggleRow("A VR controller button too", &c.vr.pttButton);
-        if (c.vr.pttButton) {
-            const VrState& v = m.vr;
-            const char* state = !v.connected ? v.status.c_str() : v.button.empty() ? "Connecting to SteamVR" : v.button.c_str();
-            const ImVec4 sc = !v.connected ? kMuted : v.buttonDown ? kSignal : v.buttonBound ? kText : kBusy;
-            ImGui::TextColored(sc, "%s", T(state));
-            ImGui::BeginDisabled(!v.connected);
-            if (button("Pick the button")) act.openVrBindings = true;
-            ImGui::EndDisabled();
-            note(v.connected ? "Opens SteamVR's controller bindings for CIMA Box: choose \"Push to talk\" and press the button you want. "
-                               "The game still gets that button too, so pick one it doesn't use much (like a thumbstick click)."
-                             : "Start SteamVR, then pick the button here.");
-            toggleRow("Buzz when recording starts and stops", &c.vr.buzz);
-        }
+        vrPttButton(m, act);
         fieldLabel(c.pttTap ? "While not recording" : "While not holding the key");
         static const char* const kUp[] = {"Silent", "My real voice"};
         int up = c.pttRealVoice ? 1 : 0;
@@ -1873,6 +1877,7 @@ const Findable kFindables[] = {
     {"Hold or tap", kPageVoice, "Microphone", "push to talk tap toggle hold press once start stop", nullptr},
     {"While not holding the key", kPageVoice, "Microphone", "push to talk real voice between presses passthrough", nullptr},
     {"A VR controller button too", kPageVoice, "Microphone", "vr controller button steamvr index quest touch push to talk ptt vibration buzz", TOGGLE(vr.pttButton)},
+    {"A VR controller button too", kPageVR, "Placement", "vr controller button key steamvr index quest touch push to talk ptt vibration buzz", TOGGLE(vr.pttButton)},
     {"Pause that ends a phrase", kPageVoice, "Microphone", "slow faster speed silence pause hold phrase end split", nullptr},
     {"Wait for the rest of a sentence", kPageVoice, "Microphone", "slow faster speed sentence pause split broken grammar story wait join", nullptr},
     {"Longest phrase", kPageVoice, "Microphone", "long phrase max seconds split story", nullptr},
@@ -2156,10 +2161,17 @@ std::string lowerFind(std::string s) {
 void findWindow(UiModel& m) {
     std::string& query = m.findQuery;
     static int selected = 0;
+    static bool shown = false;  // a click outside closes the popup: that must close the search, not reopen it
+    if (!m.findOpen) shown = false;
     if (m.findOpen && !ImGui::IsPopupOpen("##find")) {
-        ImGui::OpenPopup("##find");
-        if (!m.findKeep) query.clear();
-        selected = 0;
+        if (shown) {
+            m.findOpen = shown = false;
+        } else {
+            ImGui::OpenPopup("##find");
+            if (!m.findKeep) query.clear();
+            selected = 0;
+            shown = true;
+        }
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + em() * 3.2f), ImGuiCond_Always, ImVec2(0.5f, 0.f));
@@ -3614,6 +3626,13 @@ void vrPage(UiModel& m, UiActions& act) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     beginPanel("vrplace", ImVec2(leftW, avail.y), "Placement");
     vrPlacementPanel(m, act);
+    gap(0.4f);
+    fieldLabel("Push to talk");
+    ImGui::PushID("vrptt");
+    vrPttButton(m, act);
+    ImGui::PopID();
+    if (m.cfg.vr.pttButton && m.cfg.activation != kPushToTalk)
+        note("Used when \"Start talking by\" is set to Push to talk, under My voice > Microphone.");
     extrasFor(m, {"Caption options", "Captions while they talk"});
     ImGui::EndChild();
     ImGui::SetCursorScreenPos(ImVec2(origin.x + leftW + gapW, origin.y));

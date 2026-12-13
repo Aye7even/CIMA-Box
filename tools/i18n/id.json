@@ -1815,5 +1815,6 @@
  "The site is in Chinese; your browser can translate it. Click 免费注册 (free sign-up) at the top right and make an account.": "Situsnya berbahasa Mandarin; browser Anda bisa menerjemahkannya. Klik 免费注册 (daftar gratis) di kanan atas dan buat akun.",
  "Add your phone number to the account. The key isn't shown without one.": "Tambahkan nomor telepon Anda ke akun. Tanpa itu, kunci tidak ditampilkan.",
  "Open 控制台 (the console), then 个人中心 (your account page).": "Buka 控制台 (konsol), lalu 个人中心 (halaman akun Anda).",
- "Under 翻译API, show the API key and copy it.": "Di bawah 翻译API, tampilkan kunci API dan salin."
+ "Under 翻译API, show the API key and copy it.": "Di bawah 翻译API, tampilkan kunci API dan salin.",
+ "Used when \"Start talking by\" is set to Push to talk, under My voice > Microphone.": "Dipakai saat \"Mulai bicara dengan\" diatur ke Tekan untuk bicara, di Suaraku > Mikrofon."
 }

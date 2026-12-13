@@ -1815,5 +1815,6 @@
  "The site is in Chinese; your browser can translate it. Click 免费注册 (free sign-up) at the top right and make an account.": "Le site est en chinois ; votre navigateur peut le traduire. Cliquez sur 免费注册 (inscription gratuite) en haut à droite et créez un compte.",
  "Add your phone number to the account. The key isn't shown without one.": "Ajoutez votre numéro de téléphone au compte. Sans lui, la clé n'est pas affichée.",
  "Open 控制台 (the console), then 个人中心 (your account page).": "Ouvrez 控制台 (la console), puis 个人中心 (la page de votre compte).",
- "Under 翻译API, show the API key and copy it.": "Sous 翻译API, affichez la clé API et copiez-la."
+ "Under 翻译API, show the API key and copy it.": "Sous 翻译API, affichez la clé API et copiez-la.",
+ "Used when \"Start talking by\" is set to Push to talk, under My voice > Microphone.": "Utilisé quand « Commencer à parler par » est réglé sur Appuyer pour parler, dans Ma voix > Microphone."
 }

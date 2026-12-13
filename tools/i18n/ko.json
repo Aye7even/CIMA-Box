@@ -1815,5 +1815,6 @@
  "The site is in Chinese; your browser can translate it. Click 免费注册 (free sign-up) at the top right and make an account.": "사이트는 중국어지만 브라우저로 번역할 수 있습니다. 오른쪽 위의 免费注册(무료 가입)을 눌러 계정을 만드세요.",
  "Add your phone number to the account. The key isn't shown without one.": "계정에 전화번호를 추가하세요. 없으면 키가 표시되지 않습니다.",
  "Open 控制台 (the console), then 个人中心 (your account page).": "控制台(콘솔)을 연 다음 个人中心(내 계정 페이지)을 여세요.",
- "Under 翻译API, show the API key and copy it.": "翻译API 아래에서 API 키를 표시하고 복사하세요."
+ "Under 翻译API, show the API key and copy it.": "翻译API 아래에서 API 키를 표시하고 복사하세요.",
+ "Used when \"Start talking by\" is set to Push to talk, under My voice > Microphone.": "내 목소리 > 마이크에서 \"말 시작 방식\"이 눌러서 말하기일 때 사용됩니다."
 }

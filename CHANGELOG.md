@@ -6,6 +6,12 @@ history, and the "What's new" window after an update) and becomes each GitHub re
 To release a version, add a section for it at the top: `## 2.7.0`, then one line per change
 starting with `- `. Write them for the people using the app: short, and only what they'd notice.
 
+## 3.2.3
+
+- Fixed: a caption could turn into a wall of the same phrase repeated over and over when the speech service got stuck on noise. Those are now left out.
+- Fixed: "Find a setting" now closes when you click outside it.
+- The VR controller button for push to talk is always shown under My voice > Microphone, and is on the VR tab too.
+
 ## 3.2.2
 
 - New: NiuTrans, a free backup translator for where DeepL can't be reached, such as mainland China. One key, with a free allowance every day. In the setup and Settings > Accounts.

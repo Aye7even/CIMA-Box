@@ -1815,5 +1815,6 @@
  "The site is in Chinese; your browser can translate it. Click 免费注册 (free sign-up) at the top right and make an account.": "点击右上角的“免费注册”并创建账户。",
  "Add your phone number to the account. The key isn't shown without one.": "为账户绑定手机号。不绑定就不会显示密钥。",
  "Open 控制台 (the console), then 个人中心 (your account page).": "打开“控制台”，然后打开“个人中心”。",
- "Under 翻译API, show the API key and copy it.": "在“翻译API”下显示 API 密钥并复制。"
+ "Under 翻译API, show the API key and copy it.": "在“翻译API”下显示 API 密钥并复制。",
+ "Used when \"Start talking by\" is set to Push to talk, under My voice > Microphone.": "当“开始说话方式”设为“按键说话”时使用，位置在 我的声音 > 麦克风。"
 }

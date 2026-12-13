@@ -51,6 +51,22 @@ constexpr int kChatboxGapMs = 1600;  // VRChat mutes the chatbox when it is writ
 
 // Languages written with the same letters: the words alone can't tell them apart ("ar" is the guess
 // for any Arabic-script text), so a guess inside the same group is no proof of another language.
+// A speech service given noise or screaming sometimes gets stuck and writes one phrase or syllable
+// over and over. True when `text` is that: far more than anyone can say in `seconds`, or the same
+// 1 to 60 bytes repeating back to back for at least 8 rounds and 40 bytes.
+bool stuckRepeating(const std::string& text, double seconds) {
+    if (text.size() > size_t(seconds * 40) + 80) return true;
+    for (size_t p = 1; p <= 60 && p < text.size(); ++p) {
+        const size_t need = std::max<size_t>(7 * p, 40);
+        size_t run = 0;
+        for (size_t i = p; i < text.size(); ++i) {
+            run = text[i] == text[i - p] ? run + 1 : 0;
+            if (run >= need) return true;
+        }
+    }
+    return false;
+}
+
 bool sameLetters(const Language* a, const Language* b) {
     if (!a || !b) return false;
     static const char* const kGroups[][8] = {
@@ -1030,6 +1046,18 @@ struct Listener::Impl {
         if (!fromLive && !api.transcribeTurns(*toWrite, sttLang, c.s.tellApart, t, err, events, c.soundLabels)) { fail(job.id, err); return; }
         const int sttMs = msSince(tStart);
         int trMs = 0;
+        {
+            const double seconds = job.pcm.size() / 16000.0;
+            bool stuck = stuckRepeating(t.text, seconds);
+            for (const SpeakerTurn& turn : t.turns) stuck = stuck || stuckRepeating(turn.text, seconds);
+            if (stuck) {
+                char b[200];
+                std::snprintf(b, sizeof(b), "Listen: %.1f s left out: the speech service got stuck repeating itself (%zu characters).", seconds, t.text.size());
+                logLine(b);
+                t.turns.clear();
+                t.text.clear();
+            }
+        }
 
         const Language* to = findLanguage(c.s.toLang);
         const Language* from = findLanguage(c.s.fromLang.empty() ? t.language : c.s.fromLang);
