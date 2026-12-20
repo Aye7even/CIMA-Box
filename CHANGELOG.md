@@ -6,6 +6,26 @@ history, and the "What's new" window after an update) and becomes each GitHub re
 To release a version, add a section for it at the top: `## 2.7.0`, then one line per change
 starting with `- `. Write them for the people using the app: short, and only what they'd notice.
 
+## 3.2.4
+
+- New mini window: no Windows title bar, larger captions with a colour bar for each voice, a text size button, a pin to keep it on top or not, and the mouse wheel goes back through earlier captions. Drag it by its top row, size it by its corner.
+- Mini window: click the language pill (for example EN > KO) to change your languages and Listen's, without going back to the full window.
+- New: Voice Changer v2, ElevenLabs' newest voice changer. Pick it under My voice > More voice settings > Model. It follows your tone, rhythm and laughs more closely, and takes a little under a second longer per phrase. With it come Expressive (for singing and big performances) with Pitch, and Melody, Cadence, Accent and Accent strength. Audio quality set to Best plays it at 48 kHz.
+- Settings > Look: animated GIFs as the background picture (with a switch to pause them), four more colour themes (Ocean, Sunset, Grape, Mono), and sliders for rounded corners and how far the picture shows through the panels.
+- For where a service can't be reached directly, such as mainland China: a proxy setting (Settings > Updates and help > Connection), a check of which services answer from your PC, and a setup option that picks from the ones that do.
+- Listen with ElevenLabs writing the captions sends less sound: it now waits until it hears a voice before sending anything.
+- Listen shows roughly how much sound an hour sends, once it has seen how you use it.
+- Two new hotkeys: turn your voice on and off, and next language (Settings > Hotkeys).
+- Every key in Settings > Accounts has a "Check key" button, Microsoft Translator included.
+- More messages about a refused key or used-up credit come with a button that opens the right place, in Listen too.
+- Fixed: a setup code or saved profile could carry the key of "Another AI service" or NiuTrans. No key of any kind is included now.
+- Fixed: spending limits stopped watching after a limit message was left unanswered, and the dollar limit missed some AI models.
+- Fixed: updates would have stopped installing once the app grew past 8 MB.
+- Fixed: a crash from "Find a setting" in Local Voice mode, and a rare one in Listen.
+- A settings file that can't be read is kept as a copy instead of being replaced, and one bad value no longer loses the rest.
+- Starting CIMA Box while it's already open brings that window forward instead of opening a second one.
+- Switching a local feature off frees its memory straight away.
+
 ## 3.2.3
 
 - Fixed: a caption could turn into a wall of the same phrase repeated over and over when the speech service got stuck on noise. Those are now left out.

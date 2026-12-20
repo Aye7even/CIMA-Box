@@ -167,6 +167,8 @@ static int choosePlace() {
 }
 
 static bool gSettingsExisted = false;  // false on a brand-new install
+static bool gSettingsThrew = false;    // the last settingsFromJson met a value of the wrong kind and stopped there
+static bool gSettingsSetAside = false; // the file couldn't be read in full: a copy was kept before anything is saved over it
 
 static void readFeatures(const json& j, Settings& s);
 
@@ -208,6 +210,8 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.msKey = j.value("microsoft_key", s.msKey);
         s.msRegion = j.value("microsoft_region", s.msRegion);
         s.niuKey = j.value("niutrans_key", s.niuKey);
+        s.proxyMode = std::max(0, std::min(2, j.value("proxy_mode", s.proxyMode)));
+        s.proxyUrl = j.value("proxy_url", s.proxyUrl);
         s.aiBackup = j.value("ai_backup", s.aiBackup);
         s.localModel = j.value("local_model", s.localModel);
         s.localGpu = j.value("local_gpu", s.localGpu);
@@ -334,6 +338,9 @@ static void settingsFromJson(const json& j, Settings& s) {
                 if (name.empty() || name.find_first_of("/\\:") != std::string::npos || name.find("..") != std::string::npos) o.picture.clear();
             }
             o.pictureShow = std::min(0.8f, std::max(0.1f, l.value("picture_show", o.pictureShow)));
+            o.pictureAnimate = l.value("picture_animate", o.pictureAnimate);
+            o.panelSee = std::min(0.6f, l.value("panel_see", o.panelSee));
+            o.roundness = std::min(2.f, std::max(0.f, l.value("roundness", o.roundness)));
         }
         if (j.contains("vr") && j["vr"].is_object()) {
             const json& v = j["vr"];
@@ -389,6 +396,12 @@ static void settingsFromJson(const json& j, Settings& s) {
         s.stillMinutes = std::max(0, j.value("still_minutes", s.stillMinutes));
         s.vs.setCloneStrength = j.value("set_clone_strength", s.vs.setCloneStrength);
         s.vs.cloneStrength = j.value("clone_strength", s.vs.cloneStrength);
+        s.vs.changerExpressive = j.value("changer_expressive", s.vs.changerExpressive);
+        s.vs.changerPitch = j.value("changer_pitch", s.vs.changerPitch);
+        s.vs.changerMelody = j.value("changer_melody", s.vs.changerMelody);
+        s.vs.changerCadence = j.value("changer_cadence", s.vs.changerCadence);
+        s.vs.changerAccent = j.value("changer_accent", s.vs.changerAccent);
+        s.vs.changerAccentStrength = j.value("changer_accent_strength", s.vs.changerAccentStrength);
         s.emotionStrength = j.value("emotion_strength", s.emotionStrength);
         if (j.contains("usual_voice") && j["usual_voice"].is_object()) {
             const json& b = j["usual_voice"];
@@ -429,9 +442,10 @@ static void settingsFromJson(const json& j, Settings& s) {
             ls.onlyOtherLanguages = l.value("only_other_languages", ls.onlyOtherLanguages);
             ls.chatbox = l.value("chatbox", ls.chatbox);
             ls.textScale = l.value("text_scale", ls.textScale);
+            ls.sentPerHour = std::max(0.f, l.value("sent_per_hour", ls.sentPerHour));
         }
         readFeatures(j, s);
-    } catch (const json::exception&) { /* wrong type somewhere: keep defaults for the rest */ }
+    } catch (const json::exception&) { gSettingsThrew = true; /* wrong type somewhere: keep defaults for the rest */ }
 }
 
 // Values that are out of range (an old or hand-edited file) put back in range.
@@ -469,6 +483,8 @@ static void tidySettings(Settings& s) {
     s.matchAmount = std::max(0.f, std::min(1.f, s.matchAmount));
     if (s.quality < kQualityStandard || s.quality > kQualityBest) s.quality = kQualityHigh;
     s.vs.cloneStrength = std::max(0.f, std::min(1.f, s.vs.cloneStrength));
+    s.vs.changerPitch = std::max(-24.f, std::min(24.f, s.vs.changerPitch));
+    for (float* v : {&s.vs.changerMelody, &s.vs.changerCadence, &s.vs.changerAccentStrength}) *v = std::max(0.f, std::min(1.f, *v));
     if (s.chatboxShow < kShowSaid || s.chatboxShow > kShowCustom) s.chatboxShow = kShowSaid;
     if (s.baseline.phrases < 0) s.baseline = VoiceBaseline();
     ListenSettings& ls = s.listen;
@@ -525,6 +541,66 @@ static void keepSettingsForLater(const std::string& settingsText) {
     out << j.dump(2);
 }
 
+static std::string settingsJson(const Settings& s);
+
+// Takes out every value that isn't the kind the default is (text where a number belongs, say), one
+// level into each group as well. Only used once a file has failed to read as it is.
+static void dropWrongKinds(json& j, const json& like) {
+    if (!j.is_object() || !like.is_object()) return;
+    for (auto it = j.begin(); it != j.end();) {
+        const auto d = like.find(it.key());
+        const bool known = d != like.end() && !d->is_null();
+        if (known && !(it->type() == d->type() || (it->is_number() && d->is_number()))) {
+            it = j.erase(it);
+            continue;
+        }
+        if (known && it->is_object()) dropWrongKinds(*it, *d);
+        ++it;
+    }
+}
+
+// Windows' own proxy (Settings > Network & internet > Proxy), as "host:port" or "socks5://host:port".
+// "" when it is off. (A setup script, the other kind Windows has, isn't read.)
+static std::string windowsProxy() {
+    const char* const where = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    DWORD on = 0, n = sizeof(on);
+    if (RegGetValueA(HKEY_CURRENT_USER, where, "ProxyEnable", RRF_RT_REG_DWORD, nullptr, &on, &n) != ERROR_SUCCESS || !on) return {};
+    char buf[512] = {};
+    n = sizeof(buf) - 1;
+    if (RegGetValueA(HKEY_CURRENT_USER, where, "ProxyServer", RRF_RT_REG_SZ, nullptr, buf, &n) != ERROR_SUCCESS) return {};
+    const std::string all = buf;
+    if (all.find('=') == std::string::npos) return all;  // one proxy for everything
+    for (const char* kind : {"https=", "http=", "socks="}) {  // "http=a:1;https=b:2;socks=c:3"
+        const size_t at = all.find(kind);
+        if (at == std::string::npos || (at > 0 && all[at - 1] != ';')) continue;
+        const size_t from = at + std::strlen(kind), to = all.find(';', from);
+        const std::string one = all.substr(from, to == std::string::npos ? std::string::npos : to - from);
+        return kind[0] == 's' ? "socks5://" + one : one;
+    }
+    return {};
+}
+
+// Puts the chosen proxy to use. Windows' setting is read again every few seconds, so switching a
+// VPN app on or off is followed without a restart.
+static std::string useProxy(const Settings& s) {
+    static Clock::time_point lookedAt;
+    static std::string fromWindows, inUse = "\x01";
+    if (s.proxyMode == 1 && Clock::now() - lookedAt > std::chrono::seconds(5)) {
+        lookedAt = Clock::now();
+        fromWindows = windowsProxy();
+    }
+    std::string p = s.proxyMode == 1 ? fromWindows : s.proxyMode == 2 ? s.proxyUrl : std::string();
+    while (!p.empty() && (p.back() == ' ' || p.back() == '/')) p.pop_back();
+    while (!p.empty() && p.front() == ' ') p.erase(p.begin());
+    if (p != inUse) {
+        inUse = p;
+        setProxy(p);
+        const size_t at = p.rfind('@');  // a name and password in the address stay out of the log
+        logLine(p.empty() ? "Proxy: none." : "Proxy: requests go through " + (at == std::string::npos ? p : p.substr(at + 1)) + ".");
+    }
+    return p;
+}
+
 static void loadSettings(Settings& s) {
     std::error_code ec;
     gPlace = choosePlace();
@@ -538,8 +614,24 @@ static void loadSettings(Settings& s) {
     std::ifstream f(file);
     gSettingsExisted = bool(f);
     json j = f ? json::parse(f, nullptr, false) : json();
+    f.close();
+    bool trouble = gSettingsExisted && !j.is_object();
     restoreAfterGoingBack(j);
+    gSettingsThrew = false;
     settingsFromJson(j, s);
+    if (gSettingsThrew) {  // one value of the wrong kind stopped the reading: drop those values, and read the rest again
+        trouble = true;
+        const json like = json::parse(settingsJson(Settings()), nullptr, false);
+        dropWrongKinds(j, like);
+        s = Settings();
+        settingsFromJson(j, s);
+    }
+    // Before anything can be saved over it: a file that didn't read in full is kept as it was, and a
+    // good one is copied once per start, so one bad write or edit never costs the keys and profiles.
+    if (gSettingsExisted) {
+        fs::copy_file(file, file.parent_path() / (trouble ? "cimabox.unreadable.json" : "cimabox.json.bak"), fs::copy_options::overwrite_existing, ec);
+        gSettingsSetAside = trouble;
+    }
     tidySettings(s);
     if (s.apiKey.empty())
         if (const char* env = std::getenv("ELEVENLABS_API_KEY")) s.apiKey = env;
@@ -566,7 +658,7 @@ static json featuresJson(const Settings& s) {
         {"saved_lines", f.savedLines}, {"keep_history", f.keepHistory}, {"sound_labels", f.soundLabels},
         {"ignore_noise", f.ignoreNoise}, {"high_contrast", f.highContrast}, {"voice_ids", f.voiceIds},
         {"click_through", f.clickThrough}, {"overlay_opacity", f.overlayOpacity}, {"overlay_key", f.overlayKey},
-        {"real_voice_key", f.realVoiceKey}, {"stop_key", f.stopKey}, {"listen_key", f.listenKey}, {"profiles", profiles},
+        {"real_voice_key", f.realVoiceKey}, {"stop_key", f.stopKey}, {"listen_key", f.listenKey}, {"voice_on_key", f.onKey}, {"mini_on_top", f.miniTop}, {"mini_text", f.miniText}, {"next_language_key", f.langKey}, {"profiles", profiles},
         {"screen", {{"on", c.on}, {"agreed", c.agreed}, {"app", c.app}, {"reader", c.reader}, {"read_lang", c.readLang}, {"to_lang", c.toLang},
                     {"skip_preview", c.skipPreview}, {"key", c.key}, {"watch", c.watch}, {"watch_seconds", c.watchSeconds},
                     {"area", {c.area[0], c.area[1], c.area[2], c.area[3]}}, {"to_vr", c.toVr}}},
@@ -631,6 +723,10 @@ static void readFeatures(const json& root, Settings& s) {
     f.realVoiceKey = j.value("real_voice_key", f.realVoiceKey);
     f.stopKey = j.value("stop_key", f.stopKey);
     f.listenKey = j.value("listen_key", f.listenKey);
+    f.onKey = j.value("voice_on_key", f.onKey);
+    f.miniTop = j.value("mini_on_top", f.miniTop);
+    f.miniText = std::max(0, std::min(3, j.value("mini_text", f.miniText)));
+    f.langKey = j.value("next_language_key", f.langKey);
     if (j.contains("profiles") && j["profiles"].is_object())
         for (auto it = j["profiles"].begin(); it != j["profiles"].end(); ++it)
             if (it.value().is_string()) f.profiles[it.key()] = it.value().get<std::string>();
@@ -673,7 +769,7 @@ static std::string settingsJson(const Settings& s) {
         {"claude_key", s.claudeKey}, {"gemini_key", s.geminiKey}, {"claude_model", s.claudeModel},
         {"gemini_model", s.geminiModel}, {"openai_key", s.openaiKey}, {"openai_model", s.openaiModel},
         {"other_ai_provider", s.otherProvider}, {"other_ai_url", s.otherUrl}, {"other_ai_model", s.otherModel}, {"other_ai_keys", otherAiKeys},
-        {"microsoft_key", s.msKey}, {"microsoft_region", s.msRegion}, {"niutrans_key", s.niuKey}, {"ai_backup", s.aiBackup},
+        {"microsoft_key", s.msKey}, {"microsoft_region", s.msRegion}, {"niutrans_key", s.niuKey}, {"proxy_mode", s.proxyMode}, {"proxy_url", s.proxyUrl}, {"ai_backup", s.aiBackup},
         {"local_model", s.localModel}, {"local_gpu", s.localGpu}, {"local_nvidia", s.localNvidia}, {"local_on_decline", s.localOnDecline}, {"ai_stream", s.aiStream}, {"ai_priority", s.aiPriority},
         {"short_to_plain", s.shortToPlain}, {"remember_lines", s.rememberLines}, {"show_meaning", s.showMeaning}, {"early_translate", s.earlyTranslate}, {"speak_sentences", s.speakSentences},
         {"speech_level", s.speechLevel}, {"custom_style", s.customStyle}, {"persona", s.persona},
@@ -694,6 +790,8 @@ static std::string settingsJson(const Settings& s) {
         {"spend_warn", s.spendWarn}, {"spend_credits", s.spendCredits}, {"spend_dollars", s.spendDollars}, {"spend_stop", s.spendStop}, {"listen_cap_minutes", s.listenCapMinutes}, {"still_minutes", s.stillMinutes},
         {"spend_fish", s.spendFish}, {"spend_deepl", s.spendDeepl}, {"spend_microsoft", s.spendMicrosoft},
         {"set_clone_strength", s.vs.setCloneStrength}, {"clone_strength", s.vs.cloneStrength},
+        {"changer_expressive", s.vs.changerExpressive}, {"changer_pitch", s.vs.changerPitch}, {"changer_melody", s.vs.changerMelody},
+        {"changer_cadence", s.vs.changerCadence}, {"changer_accent", s.vs.changerAccent}, {"changer_accent_strength", s.vs.changerAccentStrength},
         {"dialects", s.variety}, {"custom_dialects", s.customVariety}, {"voice_for_language", s.voiceFor},
         {"my_gender", s.myGender}, {"talking_to", s.talkingTo}, {"talking_to_key", s.talkKey},
         {"voice_per_language", s.voicePerLanguage}, {"output_volume", s.outVolume}, {"monitor_volume", s.monVolume},
@@ -705,7 +803,8 @@ static std::string settingsJson(const Settings& s) {
     };
     j["look"] = {{"text_scale", s.look.textScale}, {"preset", s.look.preset}, {"accent", s.look.accent},
                  {"background", s.look.background}, {"panel", s.look.panel}, {"text", s.look.text},
-                 {"picture", s.look.picture}, {"picture_show", s.look.pictureShow}};
+                 {"picture", s.look.picture}, {"picture_show", s.look.pictureShow}, {"picture_animate", s.look.pictureAnimate},
+                 {"panel_see", s.look.panelSee}, {"roundness", s.look.roundness}};
     {
         const VrSettings& r = s.vr;
         json pose = json::array();
@@ -725,7 +824,7 @@ static std::string settingsJson(const Settings& s) {
         {"source", ls.source}, {"app", ls.app}, {"speakers", ls.speakers}, {"input", ls.input},
         {"from", ls.fromLang}, {"only_from", ls.onlyFromLang}, {"skip_no_voice", ls.skipNoVoice}, {"clean_words", ls.cleanWords}, {"to", ls.toLang}, {"threshold_db", ls.thresholdDb}, {"pace", ls.pace}, {"focus", ls.focus},
         {"tell_speakers_apart", ls.tellApart}, {"tell_apart_here", ls.apartHere}, {"captions_written_by", ls.hearWith}, {"show_original", ls.showOriginal},
-        {"only_other_languages", ls.onlyOtherLanguages}, {"chatbox", ls.chatbox}, {"text_scale", ls.textScale},
+        {"only_other_languages", ls.onlyOtherLanguages}, {"chatbox", ls.chatbox}, {"text_scale", ls.textScale}, {"sent_per_hour", ls.sentPerHour},
     };
     j["features"] = featuresJson(s);
     return j.dump(2);
@@ -734,9 +833,16 @@ static std::string settingsJson(const Settings& s) {
 // A profile: everything but the keys and what belongs to this PC's install.
 static std::string profileJson(const Settings& s, bool shared = false) {
     json j = json::parse(settingsJson(s), nullptr, false);
-    for (const char* k : {"fish_key", "beta_key", "api_key", "deepl_key", "claude_key", "gemini_key", "openai_key", "microsoft_key", "microsoft_region", "page", "setup_done", "setup_at",
+    for (const char* k : {"fish_key", "beta_key", "api_key", "deepl_key", "claude_key", "gemini_key", "openai_key", "microsoft_key", "microsoft_region", "other_ai_keys", "niutrans_key", "proxy_mode", "proxy_url", "page", "setup_done", "setup_at",
                           "setup_use", "setup_route", "setup_ai", "last_seen_version", "usual_voice", "usage_notice"})
         j.erase(k);
+    for (auto it = j.begin(); it != j.end();) {  // a service added later: account keys are text, hotkeys are numbers
+        const std::string& k = it.key();
+        const bool named = (k.size() > 4 && k.compare(k.size() - 4, 4, "_key") == 0) || (k.size() > 5 && k.compare(k.size() - 5, 5, "_keys") == 0);
+        if (named && !it->is_number()) it = j.erase(it);
+        else ++it;
+    }
+    if (shared) j.erase("other_ai_url");  // may be a private server's address
     if (j.contains("features")) {
         json& f = j["features"];
         for (const char* k : {"profiles", "sent_counts", "saved_lines"}) f.erase(k);  // not settings: what you typed and kept
@@ -926,7 +1032,7 @@ struct App {
     std::atomic<bool> cancelPending{false};  // don't say what's about to be spoken
     std::string pendingSay;                  // guarded by mtx: what's about to be spoken
     double pendingUntil = 0;                 // guarded by mtx
-    std::atomic<int> realVoiceKey{0}, stopKey{0}, cancelKey{0}, overlayKey{0}, screenKey{0}, listenKey{0};
+    std::atomic<int> realVoiceKey{0}, stopKey{0}, cancelKey{0}, overlayKey{0}, screenKey{0}, listenKey{0}, onKey{0}, langKey{0}, onPresses{0}, langPresses{0};
     std::atomic<int> stopPresses{0}, cancelPresses{0}, overlayPresses{0}, screenPresses{0}, listenPresses{0};
     std::atomic<bool> keepHistory{false};
 };
@@ -968,6 +1074,16 @@ struct PttInput {
 };
 static StatusWatcher gStatus;  // ElevenLabs, Claude, Gemini, DeepL status pages
 static UsageWatcher gUsage;    // ElevenLabs credits and DeepL characters left
+// (for tests: pictures of the pages as they look with a key and voices in, without a real key or a request to ElevenLabs)
+static const bool gSamplePictures = std::getenv("CIMA_TEST_SAMPLE") != nullptr && std::getenv("CIMA_TEST_LOOK") != nullptr;
+static Quota elevenQuota() {
+    if (!gSamplePictures) return gUsage.eleven();
+    Quota q;
+    q.known = true;
+    q.used = 3600;
+    q.limit = 10000;
+    return q;
+}
 static const auto gStart = std::chrono::steady_clock::now();
 static double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - gStart).count(); }
 
@@ -2437,7 +2553,9 @@ static void workerLoop() {
         auto speak = [&](const std::function<bool(const std::string& format, std::string& e)>& request, std::string& e) {
             for (int attempt = 0; attempt < 4; ++attempt) {
                 const int q = std::min(s.quality, g.qualityCap.load());
-                const std::string format = lineSpokenHere ? "pcm_44100" : outputFormatFor(q, g.mp3Step);
+                // Voice Changer v2 makes 48 kHz sound, and Best asks for it as it is.
+                const bool changer48 = q == kQualityBest && s.runMode == kModeEleven && s.engine == kVoiceChanger && typedText.empty() && changerV2(s.stsModel);
+                const std::string format = lineSpokenHere ? "pcm_44100" : changer48 ? "pcm_48000" : outputFormatFor(q, g.mp3Step);
                 voiceOut.begin(format);
                 const bool good = request(format, e);
                 if (good) {
@@ -3485,10 +3603,38 @@ static void setupLogo(GLFWwindow* win, UiModel& ui, float scale) {
 // ---------------------------------------------------------------- Settings > Look: background picture
 
 static unsigned gPictureTexture = 0;
+static std::vector<unsigned> gPictureFrames;  // an animated GIF: a texture a frame
+static std::vector<int> gPictureEnds;         // when each frame ends, in ms from the start of a loop
+
+static unsigned pictureTexture(const uint8_t* rgba, int w, int h) {
+    unsigned t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    return t;
+}
+
+// The frame of an animated background that is due now.
+static void animatePicture(UiModel& ui) {
+    if (gPictureFrames.size() < 2) return;
+    static const auto start = Clock::now();
+    const int at = ui.cfg.look.pictureAnimate ? int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count() % gPictureEnds.back()) : 0;
+    const size_t frame = size_t(std::upper_bound(gPictureEnds.begin(), gPictureEnds.end(), at) - gPictureEnds.begin());
+    ui.pictureTexture = gPictureFrames[std::min(frame, gPictureFrames.size() - 1)];
+}
 
 // Loads the background picture from the settings folder into a texture (or clears it).
 static void loadPicture(UiModel& ui) {
     if (gPictureTexture) glDeleteTextures(1, &gPictureTexture);
+    if (!gPictureFrames.empty()) glDeleteTextures(GLsizei(gPictureFrames.size()), gPictureFrames.data());
+    gPictureFrames.clear();
+    gPictureEnds.clear();
+    ui.pictureAnimated = false;
     gPictureTexture = 0;
     ui.pictureTexture = 0;
     ui.pictureW = ui.pictureH = 0;
@@ -3497,19 +3643,31 @@ static void loadPicture(UiModel& ui) {
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     std::vector<uint8_t> rgba;
     int w = 0, h = 0;
+    if (bytes.size() > 4 && std::memcmp(bytes.data(), "GIF8", 4) == 0) {
+        // 96 MB of frames at most on the graphics card, which a game is using too: a long GIF comes out smaller.
+        std::vector<int> delays;
+        if (!decodeAnimation(bytes, rgba, delays, w, h, size_t(96) << 20)) {
+            ui.pictureMsg = "That GIF couldn't be read, or it's too big. Pick one under 24 MB.";
+            ui.cfg.look.picture.clear();
+            return;
+        }
+        int end = 0;
+        for (size_t f = 0; f < delays.size(); ++f) {
+            gPictureFrames.push_back(pictureTexture(&rgba[f * size_t(w) * size_t(h) * 4], w, h));
+            gPictureEnds.push_back(end += delays[f]);
+        }
+        ui.pictureAnimated = gPictureFrames.size() > 1;
+        ui.pictureTexture = gPictureFrames[0];
+        ui.pictureW = float(w);
+        ui.pictureH = float(h);
+        return;
+    }
     if (!decodePicture(bytes, rgba, w, h)) {
-        ui.pictureMsg = "That picture couldn't be read. Pick a JPEG or PNG file.";
+        ui.pictureMsg = "That picture couldn't be read. Pick a JPEG, PNG or GIF file.";
         ui.cfg.look.picture.clear();
         return;
     }
-    glGenTextures(1, &gPictureTexture);
-    glBindTexture(GL_TEXTURE_2D, gPictureTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    gPictureTexture = pictureTexture(rgba.data(), w, h);
     ui.pictureTexture = gPictureTexture;
     ui.pictureW = float(w);
     ui.pictureH = float(h);
@@ -3523,7 +3681,7 @@ static void pickPicture(GLFWwindow* win, UiModel& ui) {
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = glfwGetWin32Window(win);
-    of.lpstrFilter = L"Pictures (JPEG, PNG)\0*.jpg;*.jpeg;*.png\0";
+    of.lpstrFilter = L"Pictures (JPEG, PNG, GIF)\0*.jpg;*.jpeg;*.png;*.gif\0";
     of.lpstrFile = path;
     of.nMaxFile = 1024;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -3531,13 +3689,13 @@ static void pickPicture(GLFWwindow* win, UiModel& ui) {
     const fs::path from(path);
     std::string ext = from.extension().u8string();
     for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-    if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") {
-        ui.pictureMsg = "That picture couldn't be read. Pick a JPEG or PNG file.";
+    if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".gif") {
+        ui.pictureMsg = "That picture couldn't be read. Pick a JPEG, PNG or GIF file.";
         return;
     }
     const std::string name = "background" + ext;
     std::error_code ec;
-    for (const char* old : {"background.jpg", "background.jpeg", "background.png"})
+    for (const char* old : {"background.jpg", "background.jpeg", "background.png", "background.gif"})
         if (name != old) fs::remove(settingsDir() / old, ec);
     fs::copy_file(from, settingsDir() / name, fs::copy_options::overwrite_existing, ec);
     if (ec) {
@@ -3776,9 +3934,64 @@ static UsageItem aiItem(int service, const std::string& model) {
 int main() {
 #ifdef _WIN32
     timeBeginPeriod(1);  // short waits really are short (otherwise about 15 ms), so audio moves evenly
+    // For checking by hand: CIMA_TEST_SELF=1 runs the checks below and ends (0 = all held). Nothing is read or saved.
+    if (std::getenv("CIMA_TEST_SELF")) {
+        int failed = 0;
+        const auto check = [&failed](bool ok, const char* what) {
+            if (!ok) { ++failed; std::printf("FAILED: %s\n", what); }
+        };
+        {   // No account key leaves in a setup code or a profile, whichever service it belongs to.
+            Settings s;
+            const std::string secret = "SECRET-KEY-VALUE";
+            s.apiKey = s.deeplKey = s.claudeKey = s.geminiKey = s.openaiKey = s.msKey = s.niuKey = s.fishKey = s.betaKey = secret;
+            s.otherKeys["DeepSeek"] = secret;
+            s.otherUrl = "https://" + secret + ".example";
+            s.proxyMode = 2;
+            s.proxyUrl = "name:" + secret + "@127.0.0.1:1";
+            s.pttKey = 65;
+            const std::string forOthers = profileJson(s, true), mine = profileJson(s);
+            check(forOthers.find(secret) == std::string::npos, "a setup code carries no key, address or proxy");
+            check(mine.find("\"" + secret + "\"") == std::string::npos && mine.find("proxy_url") == std::string::npos, "a profile carries no key or proxy");
+            check(mine.find("ptt_key") != std::string::npos, "hotkeys stay in a profile");
+        }
+        {   // One value of the wrong kind doesn't cost the settings after it.
+            json j = json::parse(settingsJson(Settings()), nullptr, false);
+            j["hold_ms"] = "soon";
+            j["fish_key"] = "kept";
+            Settings broken, mended;
+            gSettingsThrew = false;
+            settingsFromJson(j, broken);
+            check(gSettingsThrew, "a wrong kind of value is noticed");
+            dropWrongKinds(j, json::parse(settingsJson(Settings()), nullptr, false));
+            gSettingsThrew = false;
+            settingsFromJson(j, mended);
+            check(!gSettingsThrew && mended.fishKey == "kept" && mended.holdMs == Settings().holdMs, "the rest is read once it is dropped");
+        }
+        std::printf(failed ? "%d check(s) failed\n" : "all checks held\n", failed);
+        return failed ? 1 : 0;
+    }
+    // One copy at a time: two would save over each other's settings and both answer the hotkeys.
+    // (A copy that is just closing, as after an update, is waited for. Test pictures run beside the real one.)
+    if (!std::getenv("CIMA_TEST_LOOK")) {
+        const HANDLE one = CreateMutexW(nullptr, FALSE, L"CIMABox.OneCopy");
+        if (one && WaitForSingleObject(one, 4000) == WAIT_TIMEOUT) {
+            EnumWindows([](HWND w, LPARAM) -> BOOL {
+                wchar_t title[64] = {};
+                GetWindowTextW(w, title, 63);
+                if (std::wcsncmp(title, L"CIMA Box ", 9) != 0) return TRUE;
+                ShowWindow(w, IsIconic(w) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(w);
+                return FALSE;
+            }, 0);
+            return 0;
+        }
+    }
 #endif
     UiModel ui;  // the UI thread's copy of everything; ui.cfg is published to g.cfg every frame
     loadSettings(ui.cfg);
+    static const char* const kSetAside[] = {"Your settings file couldn't be read in full. A copy of it was kept as cimabox.unreadable.json in the settings folder."};
+    if (gSettingsSetAside) ui.notice = kSetAside[0];
+    useProxy(ui.cfg);
     ui.cfg.page = kPageHome;  // it opens on Home: everything at a glance
     if (const char* p = std::getenv("CIMA_TEST_START_PAGE")) ui.cfg.page = std::atoi(p);  // (for tests: pictures of a page)
     if (std::getenv("CIMA_TEST_LISTEN_ON")) ui.cfg.listen.on = true;  // (for tests: Listen running from the start)
@@ -3962,7 +4175,7 @@ int main() {
 
     std::thread capThread(captureLoop), workThread(workerLoop), earThread(earLoop), screenThread(screenLoop);
     std::thread keyThread([] {  // global hotkeys (Windows): checked every 8 ms whatever the window is doing
-        bool talkWas = false, stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false;
+        bool talkWas = false, stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false, onWas = false, langWas = false;
         PttInput ptt;
         while (g.running) {
             if (kGlobalHotkey) {
@@ -3982,6 +4195,8 @@ int main() {
                 press(g.overlayKey, overlayWas, g.overlayPresses);
                 press(g.screenKey, screenWas, g.screenPresses);
                 press(g.listenKey, listenWas, g.listenPresses);
+                press(g.onKey, onWas, g.onPresses);
+                press(g.langKey, langWas, g.langPresses);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
@@ -4271,13 +4486,15 @@ int main() {
         g.realVoiceKey = ui.cfg.fx.realVoiceKey;
         g.stopKey = ui.cfg.fx.stopKey;
         g.listenKey = ui.cfg.fx.listenKey;
+        g.onKey = ui.cfg.fx.onKey;
+        g.langKey = ui.cfg.fx.langKey;
         g.cancelKey = ui.cfg.fx.previewMs > 0 ? ui.cfg.fx.cancelKey : 0;
         g.overlayKey = ui.cfg.fx.overlayKey;
         g.screenKey = ui.cfg.screen.on ? ui.cfg.screen.key : 0;
         g.keepHistory = ui.cfg.fx.keepHistory;
         g.earGain = ui.cfg.fx.earVolume;
         if (!kGlobalHotkey) {
-            static bool stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false;
+            static bool stopWas = false, cancelWas = false, overlayWas = false, screenWas = false, listenWas = false, onWas = false, langWas = false;
             g.realVoice = !ui.binding && keyDown(ui.cfg.fx.realVoiceKey);
             auto press = [&ui](int key, bool& was, std::atomic<int>& count) {
                 const bool down = !ui.binding && keyDown(key);
@@ -4289,6 +4506,23 @@ int main() {
             press(ui.cfg.fx.overlayKey, overlayWas, g.overlayPresses);
             press(g.screenKey, screenWas, g.screenPresses);
             press(ui.cfg.fx.listenKey, listenWas, g.listenPresses);
+            press(ui.cfg.fx.onKey, onWas, g.onPresses);
+            press(ui.cfg.fx.langKey, langWas, g.langPresses);
+        }
+        if (g.onPresses.exchange(0) % 2 == 1) {
+            ui.cfg.enabled = !ui.cfg.enabled;
+            if (!ui.cfg.enabled) stopSpeaking();
+            notice(ui.cfg.enabled ? "Your voice is on" : "Your voice is off");
+        }
+        if (g.langPresses.exchange(0) > 0) {  // the one used longest ago comes next, so presses go round them all
+            const std::vector<std::string>& r = ui.cfg.recentTargets;
+            const Language* next = r.size() >= 2 ? findLanguage(r.back()) : nullptr;
+            if (next) {
+                ui.cfg.targetLang = next->code;
+                notice("They hear: %s", next->name);
+            } else {
+                notice("Pick a second language once, and this key steps between them");
+            }
         }
         if (g.stopPresses.exchange(0) > 0) { stopSpeaking(); notice("Stopped speaking"); }
         if (g.listenPresses.exchange(0) % 2 == 1) {
@@ -4578,6 +4812,7 @@ int main() {
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
+            animatePicture(ui);
             act = uiDraw(ui);
         }
         if (act.placeVrHere) gVr.placeHere();
@@ -4636,6 +4871,42 @@ int main() {
             }
             glfwSetWindowAttrib(win, GLFW_FLOATING, ui.captionsOnly ? GLFW_TRUE : GLFW_FALSE);
         }
+        {   // (for tests: the sample voices for those pictures)
+            static bool once = gSamplePictures;
+            if (once) {
+                once = false;
+                for (std::string* k : {&ui.cfg.apiKey, &ui.cfg.geminiKey, &ui.cfg.claudeKey, &ui.cfg.deeplKey})
+                    if (k->empty()) *k = "sample";
+                ui.cfg.voiceId = "sample1";
+                std::lock_guard<std::mutex> lk(g.mtx);
+                g.voices = {{"sample1", "My voice", "cloned", ""}, {"sample2", "Narrator", "premade", ""}, {"sample3", "Storyteller", "premade", ""}};
+                g.catalogMsg = "Loaded 3 voices";
+                ++g.catalogVersion;
+            }
+        }
+        {   // (for tests: pictures of the mini window, with a few captions to look at)
+            static bool once = std::getenv("CIMA_TEST_MINI") != nullptr;
+            if (once) {
+                once = false;
+                act.setMini = 1;
+                ui.sampleCaptions = true;
+                ui.cfg.fx.voiceIds = true;
+                const char* said[] = {"Hey, are you coming to the event tonight?", "I think it starts at nine.",
+                                      "Nine works for me. Which world is it in?", "The usual one, I'll send you an invite when I'm on.",
+                                      "Thanks! See you there."};
+                const int who[] = {0, 0, 1, 2, 1};
+                for (int i = 0; i < 5; ++i) {
+                    Caption cap;
+                    cap.id = 900000 + i;
+                    cap.pending = false;
+                    CaptionLine line;
+                    line.text = said[i];
+                    line.voiceId = who[i];
+                    cap.lines.push_back(line);
+                    ui.captions.push_back(cap);
+                }
+            }
+        }
         // The mini window: My voice at a glance, small and on top of the game.
         if (act.setMini >= 0 && (act.setMini == 1) != ui.mini && !ui.captionsOnly) {
             ui.mini = act.setMini == 1;
@@ -4643,12 +4914,36 @@ int main() {
                 glfwRestoreWindow(win);
                 glfwGetWindowSize(win, &fullW, &fullH);
                 glfwSetWindowSizeLimits(win, int(380 * scale), int(170 * scale), GLFW_DONT_CARE, GLFW_DONT_CARE);
-                glfwSetWindowSize(win, int(480 * scale), int((ui.cfg.listen.on ? 360 : 250) * scale));
+                glfwSetWindowSize(win, int(480 * scale), int((ui.cfg.listen.on || ui.sampleCaptions ? 360 : 250) * scale));
             } else {
                 glfwSetWindowSize(win, fullW, fullH);
                 glfwSetWindowSizeLimits(win, minW, minH, GLFW_DONT_CARE, GLFW_DONT_CARE);
             }
-            glfwSetWindowAttrib(win, GLFW_FLOATING, ui.mini ? GLFW_TRUE : GLFW_FALSE);
+            // No title bar: it is a small panel over the game, moved by its own top row and sized by its corner.
+            glfwSetWindowAttrib(win, GLFW_DECORATED, ui.mini ? GLFW_FALSE : GLFW_TRUE);
+#ifdef _WIN32
+            const int corners = ui.mini ? 2 /* DWMWCP_ROUND */ : 0;
+            DwmSetWindowAttribute(glfwGetWin32Window(win), 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corners, sizeof(corners));
+#endif
+        }
+        {   // its pin: above other windows or not (the captions-only window decides for itself, above)
+            static int floating = -1;
+            const int want = ui.mini && ui.cfg.fx.miniTop ? 1 : 0;
+            if (ui.captionsOnly) floating = -1;
+            else if (want != floating) glfwSetWindowAttrib(win, GLFW_FLOATING, (floating = want) ? GLFW_TRUE : GLFW_FALSE);
+        }
+        if (ui.mini && act.miniDrag) {
+#ifdef _WIN32
+            // Windows moves it, as it would by a title bar. The button's release ends inside that, so it is told to ImGui here.
+            ReleaseCapture();
+            SendMessageW(glfwGetWin32Window(win), WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            ImGui::GetIO().AddMouseButtonEvent(0, false);
+#endif
+        }
+        if (ui.mini && (act.miniGrowX != 0 || act.miniGrowY != 0)) {
+            int w = 0, h = 0;
+            glfwGetWindowSize(win, &w, &h);
+            glfwSetWindowSize(win, std::max(int(380 * scale), w + int(act.miniGrowX)), std::max(int(170 * scale), h + int(act.miniGrowY)));
         }
         {   // The mini window makes room for what others say when Listen goes on, and gives it back when it goes off.
             static bool miniTall = false;
@@ -4782,6 +5077,11 @@ int main() {
             // The mode decides, and nothing else: Local Voice uses what's installed here and never ElevenLabs.
             const bool localMode = ui.cfg.runMode == kModeLocal, fishMode = ui.cfg.runMode == kModeFish;
             hear.use = localMode || ui.cfg.listen.hearWith == 3;  // (Listen may hear on this PC whatever the mode)
+            {   // Switched off: its model leaves memory now (asked again each frame while a phrase is still in it).
+                static bool held = false;
+                if (hear.use) held = true;
+                else if (held) held = !hear.release();
+            }
             setLocalOnly(localMode);
             setFishOnly(fishMode, ui.cfg.fishKey);
             {   // Beta access: a new key is used from the next check on, and looked at right away.
@@ -4910,6 +5210,11 @@ int main() {
             if (act.chatterPack == 23) omniVoice.remove();
             omniVoice.setQuality(ui.cfg.omniPasses, ui.cfg.omniLong);
             omniVoice.use = chatterOn;  // (with Qwen3-TTS picked, it speaks the languages that one doesn't, when it is installed)
+            {
+                static bool held = false;
+                if (omniVoice.use) held = true;
+                else if (held) held = !omniVoice.release();
+            }
             if (omniSpeaks) chatter.warm();  // started as soon as it's picked, not at the first line
             ui.omniPack = omniVoice.state();
             if (chatterOn && !omniSpeaks) {  // Qwen3-TTS keeps a recording's words itself
@@ -4991,6 +5296,11 @@ int main() {
                 ui.matchPack = shown;
             }
             voiceMatch.use = kCloneLocally && localMode && ui.cfg.localMatch;
+            {
+                static bool held = false;
+                if (voiceMatch.use) held = true;
+                else if (held) held = !voiceMatch.release();
+            }
             if (localMode && !kCloneLocally && ui.cfg.engine == kVoiceChanger) ui.cfg.engine = kTranslate;  // no local voice changer without it
             // The laugh and cough recogniser: needed when Carry my emotion works from live transcription
             // (which hears words only). Fetched and loaded by itself; nothing to press.
@@ -5096,6 +5406,10 @@ int main() {
         }
         // ---- service status: ask again soon after something fails, in case it's on their side
         ui.services = gStatus.state();
+        ui.proxyInUse = useProxy(ui.cfg);
+        if (act.reachCheck) reachStart();
+        ui.reach = reachState();
+        ui.reachBusy = reachBusy();
         if (ui.lastError != lastErrorSeen || ui.listen.error != lastListenErrorSeen) {
             if ((!ui.lastError.empty() && ui.lastError != "cancelled") || !ui.listen.error.empty()) gStatus.checkSoon();
             if (!ui.lastError.empty() && ui.lastError != lastErrorSeen && ui.lastError != "cancelled") logLine("My voice: " + ui.lastError);
@@ -5110,6 +5424,23 @@ int main() {
             ui.cfg.setupUse = ui.setupUse;
             ui.cfg.setupRoute = ui.setupRoute;
             ui.cfg.setupAi = ui.setupAi;
+        }
+        {   // "Check key" for Microsoft Translator, whose key comes with a region.
+            static std::future<std::pair<bool, std::string>> job;
+            if (act.checkMsKey && ui.msCheck != kChecking) {
+                ui.msCheck = kChecking;
+                job = std::async(std::launch::async, [key = ui.cfg.msKey, region = ui.cfg.msRegion] {
+                    std::string msg;
+                    const bool ok = checkMicrosoftKey(key, region, msg);
+                    return std::make_pair(ok, msg);
+                });
+            }
+            if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                const auto r = job.get();
+                ui.msCheck = r.first ? kCheckGood : kCheckBad;
+                ui.msCheckMsg = r.second;
+                logLine("Microsoft Translator key check: " + r.second);
+            }
         }
         // "Check key" for DeepL, NiuTrans, Gemini, Claude and OpenAI: a tiny request in the background.
         if (act.checkKey >= kGuideDeepL && act.checkKey < kGuideCount && ui.keyCheck[act.checkKey] != kChecking) {
@@ -5382,7 +5713,7 @@ int main() {
             usageGemini = ui.cfg.geminiKey;
             usageOpenai = ui.cfg.openaiKey;
             for (const std::string* k : {&usageEleven, &usageDeepl, &usageClaude, &usageGemini, &usageOpenai}) logSecret(*k);
-            gUsage.setKeys(usageEleven, usageDeepl);
+            if (!gSamplePictures) gUsage.setKeys(usageEleven, usageDeepl);
         }
         if ((wasBusy && !ui.busy) || convoNow != usageConvo) gUsage.refreshSoon();  // something was just used
         wasBusy = ui.busy;
@@ -5399,7 +5730,7 @@ int main() {
                 ui.usage.push_back(fishLeft);
             }
             if (ui.cfg.runMode == kModeEleven && !ui.cfg.apiKey.empty()) {
-                ui.usage.push_back(quotaItem("ElevenLabs", gUsage.eleven(), "%s credits left", "credits"));
+                ui.usage.push_back(quotaItem("ElevenLabs", elevenQuota(), "%s credits left", "credits"));
                 if (ui.sessionCredits >= 0) {
                     char b[160];
                     std::snprintf(b, sizeof(b), TF("This session: %s credits."), withCommas(ui.sessionCredits).c_str());
@@ -5416,7 +5747,7 @@ int main() {
         }
         logAiRequests(ui.cfg, false);
         if (ui.cfg.page == kPageUsage) {  // what the Usage page reads from the accounts
-            ui.elevenQuota = gUsage.eleven();
+            ui.elevenQuota = elevenQuota();
             ui.deeplQuota = gUsage.deepl();
             ui.elevenDays = gUsage.elevenDays();
         }
@@ -5429,7 +5760,7 @@ int main() {
         }
         // ---- spending limit: per session, counted from when CIMA Box started
         {
-            const Quota el = gUsage.eleven();
+            const Quota el = elevenQuota();
             if (el.known) {
                 if (spendStartUsed < 0 || spendStartKey != usageEleven || el.used < spendStartUsed) {  // new key, or a new month
                     spendStartUsed = el.used;
@@ -5442,7 +5773,20 @@ int main() {
             }
             const AiSpend cl = aiSpend(kClaude, ui.cfg.claudeModel), ge = aiSpend(kGemini, ui.cfg.geminiModel),
                           oa = aiSpend(kOpenAI, ui.cfg.openaiModel);
-            ui.sessionDollars = std::max(0.0, cl.dollars) + std::max(0.0, ge.dollars) + std::max(0.0, oa.dollars);
+            {   // A model with no list price here still counts toward the limit, at the dearest price known.
+                const auto spent = [](long long in, long long out, double known) {
+                    return known >= 0 ? known : (double(in) * 0.30 + double(out) * 2.50) / 1e6;
+                };
+                const UseAmount other = useSession().service(kUseOtherAi);
+                ui.sessionDollars = spent(cl.tokensIn, cl.tokensOut, cl.dollars) + spent(ge.tokensIn, ge.tokensOut, ge.dollars) +
+                                    spent(oa.tokensIn, oa.tokensOut, oa.dollars) + spent(other.tokensIn + other.cacheRead, other.tokensOut, -1);
+            }
+            {   // Switching talking or Listen back on answers the notice, the same as OK: the limits count on from here.
+                static bool wasTalking = false, wasListening = false;
+                if (!ui.spendAlert.empty() && ((ui.cfg.enabled && !wasTalking) || (ui.cfg.listen.on && !wasListening))) act.spendOk = true;
+                wasTalking = ui.cfg.enabled;
+                wasListening = ui.cfg.listen.on;
+            }
             {   // Fish Audio, DeepL and Microsoft: counted here as they are used (none of them says what a key has spent).
                 const UseTotals used = useSession();
                 ui.sessionFish = used.service(kUseFish).dollars;
@@ -5491,6 +5835,30 @@ int main() {
                 for (int s : {int(kUseEleven), int(kUseFish)}) ms += used.by[s][kUseCaptions].audioMs + used.by[s][kUseLive].audioMs;
                 const double minutes = double(ms) / 60000.0;
                 if (act.spendOk) spendBaseListen = minutes;
+                {   // What an hour of Listen sends, from this PC's own use: shown under the captions before it costs anything.
+                    static double onSeconds = 0;
+                    static Clock::time_point last = Clock::now(), notedAt;
+                    const Clock::time_point now = Clock::now();
+                    if (ui.cfg.listen.on) onSeconds += std::min(1.0, std::chrono::duration<double>(now - last).count());
+                    last = now;
+                    if (onSeconds >= 600 && now - notedAt > std::chrono::minutes(1)) {  // (ten minutes in: a fair sample)
+                        notedAt = now;
+                        ui.cfg.listen.sentPerHour = float(std::round(minutes / (onSeconds / 3600.0)));
+                    }
+                    const int hw = ui.cfg.listen.hearWith;
+                    const int hears = hw == 1 ? 0 : hw == 2 ? 2 : hw == 3 ? 1 : ui.cfg.runMode == kModeLocal ? 1 : ui.cfg.runMode == kModeFish ? 2 : 0;
+                    const int perHour = int(ui.cfg.listen.sentPerHour);
+                    ui.listenPace.clear();
+                    if (perHour >= 1 && hears != 1) {
+                        char b[260];
+                        if (hears == 2)
+                            std::snprintf(b, sizeof(b), TF("At your usual pace, an hour of Listen sends about %d minutes of sound to Fish Audio, about $%.2f."), perHour,
+                                          perHour * 0.36 / 60.0);
+                        else
+                            std::snprintf(b, sizeof(b), TF("At your usual pace, an hour of Listen sends about %d minutes of sound to ElevenLabs."), perHour);
+                        ui.listenPace = b;
+                    }
+                }
                 if (ui.cfg.spendWarn && ui.cfg.listenCapMinutes > 0 && ui.cfg.listen.on && ui.spendAlert.empty() &&
                     minutes - spendBaseListen >= double(ui.cfg.listenCapMinutes)) {
                     char b[240];
@@ -5566,7 +5934,7 @@ int main() {
                 for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
                     std::string ext = it->path().extension().u8string();
                     for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-                    if (it->is_regular_file(ec) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png")) found.push_back(it->path().filename().u8string());
+                    if (it->is_regular_file(ec) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif")) found.push_back(it->path().filename().u8string());
                 }
                 std::sort(found.begin(), found.end());
                 ui.pictures.swap(found);
@@ -5586,7 +5954,7 @@ int main() {
         }
         if (act.clearPicture) {
             std::error_code ec;
-            for (const char* old : {"background.jpg", "background.jpeg", "background.png"}) fs::remove(settingsDir() / old, ec);
+            for (const char* old : {"background.jpg", "background.jpeg", "background.png", "background.gif"}) fs::remove(settingsDir() / old, ec);
             ui.cfg.look.picture.clear();
             ui.pictureMsg.clear();
             loadPicture(ui);
@@ -5657,6 +6025,7 @@ int main() {
     gVr.stop();
     gListen.stop();
     gStatus.stop();
+    reachStop();
     gUsage.stop();
     useSave(settingsDir() / "usage-history.json");
     logAiRequests(ui.cfg, true);

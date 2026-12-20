@@ -28,6 +28,12 @@ struct HttpRequest {
     long startByMs = 0;
 };
 
+// The proxy every request goes through: "host:port", "http://host:port" or "socks5://host:port".
+// "" = none. Addresses on this PC (the local models) never go through it.
+void setProxy(const std::string& url);
+std::string proxyNow();
+void applyProxy(void* curlHandle);  // on a CURL handle, before it is performed
+
 // Not thread-safe: use one Http per thread.
 class Http;
 

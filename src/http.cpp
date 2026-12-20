@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <future>
 #include <thread>
+#include <mutex>
 #include <curl/curl.h>
 
 namespace {
@@ -103,6 +104,7 @@ bool Http::perform(const HttpRequest& r, long& status, std::string& body, std::s
         curl_easy_setopt(h, CURLOPT_NOBODY, 1L);
     }
     curl_easy_setopt(h, CURLOPT_URL, r.url.c_str());
+    applyProxy(h);
     if (hdrs) curl_easy_setopt(h, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, onWrite);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &t);
@@ -208,4 +210,24 @@ int sendWithSpare(Http& main, Http& spare, int waitMs, const std::function<bool(
     main.stop = oldStop;
     spare.stop = nullptr;
     return winner;
+}
+
+namespace {
+std::mutex gProxyMx;
+std::string gProxy;
+}  // namespace
+
+void setProxy(const std::string& url) {
+    std::lock_guard<std::mutex> lk(gProxyMx);
+    gProxy = url;
+}
+std::string proxyNow() {
+    std::lock_guard<std::mutex> lk(gProxyMx);
+    return gProxy;
+}
+void applyProxy(void* curlHandle) {
+    CURL* h = static_cast<CURL*>(curlHandle);
+    const std::string p = proxyNow();
+    curl_easy_setopt(h, CURLOPT_PROXY, p.empty() ? nullptr : p.c_str());
+    curl_easy_setopt(h, CURLOPT_NOPROXY, "localhost,127.0.0.1,::1");
 }

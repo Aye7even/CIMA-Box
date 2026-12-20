@@ -57,6 +57,9 @@ public:
 
     std::atomic<bool> use{false};  // the setting: match the voice when the pack and a voice are there
     bool ready() const;
+    // Switched off: gives its model's memory (the graphics card's too) back now, not when the app
+    // closes. False while a line is still being worked on: ask again in a moment.
+    bool release();
 
     // `speech` (mono, -1..1, at `rate`) remade in the learned voice, at kRate. `voiceKey`: which
     // voice the speech is in; what that voice sounds like is worked out once per key. False when

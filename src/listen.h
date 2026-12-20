@@ -40,6 +40,7 @@ struct ListenSettings {
     bool onlyOtherLanguages = false; // hide speech that is already in toLang
     bool chatbox = false;            // also send captions to VRChat's chatbox over OSC
     float textScale = 1.25f;
+    float sentPerHour = 0;           // minutes of sound a paid service got per hour of Listen, as last measured on this PC (0 = not yet)
 };
 
 struct CaptionLine {

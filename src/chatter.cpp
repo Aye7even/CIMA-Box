@@ -1152,6 +1152,13 @@ ChatterState Chatter::state() const {
     return s;
 }
 
+bool Chatter::release() {
+    std::unique_lock<std::mutex> lk(p_->useMtx, std::try_to_lock);
+    if (!lk) return false;
+    p_->unload();
+    return true;
+}
+
 bool Chatter::ready() const {
     std::lock_guard<std::mutex> lk(p_->mtx);
     return use && p_->stage == kChatterInstalled && !p_->loadFailed;

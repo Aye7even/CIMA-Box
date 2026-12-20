@@ -18,7 +18,15 @@ struct VoiceSettings {
     // clone's training recordings (0..1). Unset = the value saved with the voice on ElevenLabs.
     bool setCloneStrength = false;
     float cloneStrength = 0.0f;
+    // Voice Changer v2 only. Expressive is ElevenLabs' singing mode: it keeps your pitch and key.
+    bool changerExpressive = false;
+    float changerPitch = 0.f;           // semitones, with Expressive only
+    float changerMelody = 0.f;          // 0 = your intonation .. 1 = the voice's; not with Expressive
+    float changerCadence = 0.f;         // 0 = your timing .. 1 = the voice's; not with Expressive
+    std::string changerAccent;          // empty = no accent picked; not with Expressive
+    float changerAccentStrength = 0.f;
 };
+inline bool changerV2(const std::string& modelId) { return modelId.find("voice_changer_v2") != std::string::npos; }
 
 struct Voice { std::string id, name, category, previewUrl; };  // previewUrl: ElevenLabs' free sample (MP3)
 struct Model { std::string id, name; bool voiceConversion = false, textToSpeech = false; };

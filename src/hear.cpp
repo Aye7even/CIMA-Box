@@ -571,6 +571,13 @@ HearState Hear::state() const {
     return s;
 }
 
+bool Hear::release() {
+    std::unique_lock<std::mutex> lk(p_->useMtx, std::try_to_lock);
+    if (!lk) return false;
+    p_->unload();
+    return true;
+}
+
 bool Hear::ready() const {
     std::lock_guard<std::mutex> lk(p_->mtx);
     const int want = model.load() == kHearMany ? kHearMany : kHearFast;

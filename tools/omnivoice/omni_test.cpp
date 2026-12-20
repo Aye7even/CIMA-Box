@@ -30,6 +30,9 @@ static std::string wavOf(const std::vector<int16_t>& pcm, int rate) {
     return w;
 }
 
+// CIMA_TEST_RATE: the sound files are written at this rate (the model gives 24000).
+static const int kOutRate = std::getenv("CIMA_TEST_RATE") ? std::atoi(std::getenv("CIMA_TEST_RATE")) : 16000;
+
 int main(int argc, char** argv) {
     if (argc < 5) {
         std::puts("cima_omni <omnivoice folder> <voices folder> <hear folder> <lines file> [passes]");
@@ -59,13 +62,13 @@ int main(int argc, char** argv) {
         std::vector<int16_t> pcm;
         std::string err;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = omni.say(line.substr(bar + 1), line.substr(0, bar), 16000, pcm, err);
+        const bool ok = omni.say(line.substr(bar + 1), line.substr(0, bar), kOutRate, pcm, err);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const std::string file = std::string(argv[4]) + "." + std::to_string(n) + ".wav";
-        if (ok) std::ofstream(std::filesystem::u8path(file), std::ios::binary) << wavOf(pcm, 16000);
+        if (ok) std::ofstream(std::filesystem::u8path(file), std::ios::binary) << wavOf(pcm, kOutRate);
         else ++failed;
         char b[96];
-        std::snprintf(b, sizeof(b), "%.1f s of speech in %.1f s", double(pcm.size()) / 16000.0, took);
+        std::snprintf(b, sizeof(b), "%.1f s of speech in %.1f s", double(pcm.size()) / double(kOutRate), took);
         std::cout << "[" << line.substr(0, bar) << "] " << (ok ? std::string(b) + ", heard back as: " + hear.transcribeFile(std::filesystem::u8path(file), line.substr(0, bar)) : "FAILED: " + err)
                   << std::endl;
     }

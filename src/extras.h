@@ -83,6 +83,10 @@ struct FeatureSettings {
     int realVoiceKey = 0;          // hold: your real voice goes out instead
     int stopKey = 0;               // stop the voice right away
     int listenKey = 0;             // turns Listen on and off
+    int onKey = 0;                 // turns your voice (the master switch) on and off
+    bool miniTop = true;           // the mini window stays above other windows (its pin)
+    int miniText = 0;              // the mini window's caption text: 0 usual, 1 larger, 2 largest, 3 smaller
+    int langKey = 0;               // steps "they hear" through the languages used lately
 
     // ---- profiles: name -> saved settings (no keys)
     std::map<std::string, std::string> profiles;

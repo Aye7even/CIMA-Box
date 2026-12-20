@@ -67,6 +67,9 @@ public:
     int keptCount() const;
     void forgetKept();
     bool ready() const;                 // `use`, and the chosen model is installed and works
+    // Switched off: gives its model's memory (the graphics card's too) back now, not when the app
+    // closes. False while a line is still being worked on: ask again in a moment.
+    bool release();
 
     // The words in `pcm` (16 kHz mono). `languageCode`: what's being spoken, "" = work it out.
     // `detected`: the language it heard (2 or 3 letters). False with `err` when it couldn't.

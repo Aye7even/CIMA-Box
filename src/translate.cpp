@@ -3178,6 +3178,23 @@ bool Translator::translateLines(const TranslateSetup& st, const std::vector<std:
     return oneByOne();  // it failed on the lines (declined one, an error): each line with the usual backups
 }
 
+bool checkMicrosoftKey(const std::string& rawKey, const std::string& region, std::string& msg) {
+    std::string key = rawKey;
+    while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
+    while (!key.empty() && std::isspace(static_cast<unsigned char>(key.front()))) key.erase(key.begin());
+    if (key.empty()) { msg = "Paste a key first."; return false; }
+    Http http;
+    const Language *en = findLanguage("en"), *zh = findLanguage("zh");
+    std::string out;
+    bool refused = false;
+    if (en && zh && microsoft(http, key, region, "Hello", en, *zh, out, msg, refused)) {
+        msg = "It works.";
+        return true;
+    }
+    if (msg.rfind("Microsoft", 0) != 0) msg = "Couldn't reach the service. Check your internet connection.";
+    return false;
+}
+
 bool checkServiceKey(int service, const std::string& rawKey, std::string& msg) {
     std::string key = rawKey;
     while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();

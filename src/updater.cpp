@@ -331,9 +331,12 @@ struct Updater::Impl {
         if (betaOn()) r.headers.push_back("Authorization: Bearer " + betaKeyNow());  // (not passed on when GitHub redirects to its file server)
         r.followRedirects = true;
         r.timeoutSec = 600;
+        out.clear();
+        const ByteSink sink = [&out](const char* p, size_t n) { out.append(p, n); };  // a plain answer stops at 8 MiB
+        r.sink = &sink;
         long status = 0;
-        std::string err;
-        return http.perform(r, status, out, err) && status == 200;
+        std::string err, none;
+        return http.perform(r, status, none, err) && status == 200;
     }
 
     Result doInstall() {

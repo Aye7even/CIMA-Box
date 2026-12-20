@@ -82,6 +82,7 @@ _v=open(src+'vroverlay.cpp').read()
 for _line in _v.splitlines():
     if 'st.button =' in _line: found += literals(_line)
 found += ['Connecting to SteamVR']
+found += ["That GIF couldn't be read, or it's too big. Pick one under 24 MB."]  # Settings > Look (main.cpp)
 # Local Voice: words picked at run time, and the models' names and one-line descriptions (qwen.cpp)
 found += ["Install", "Activate", "Yes, uninstall", "Compact", "Full", "The smallest. For cards with 6 GB, or when a game needs the room.", "The small model at full precision.", "The larger model: steadier and closer to your voice. For cards with 8 GB or more.", "The larger model at full precision. For cards with 12 GB or more."]
 # the 3.0 frame: sidebar, page titles, Home, quick toggles
@@ -146,7 +147,7 @@ found += ["Not enough free space on the disk.","Couldn't download it. Check your
           "NVIDIA's engine couldn't be used on this PC, so the standard one is running."]
 found += ['Off','Showing','Connected','Waiting for SteamVR','Problem','Hearing speech','Translating','Listening','Your mic',
           'Working','Some problems','Outage','Maintenance',"Couldn't check",'All Systems Operational','Problems reported',
-          "Couldn't check right now","That picture couldn't be read. Pick a JPEG or PNG file.","Couldn't copy that picture into CIMA Box's settings folder.",'Answering normally (checked from this PC)',"This key isn't allowed to read usage (it needs User: Read access).",
+          "Couldn't check right now","That picture couldn't be read. Pick a JPEG, PNG or GIF file.","Couldn't copy that picture into CIMA Box's settings folder.",'Answering normally (checked from this PC)',"This key isn't allowed to read usage (it needs User: Read access).",
           'The DeepL key was refused.','Couldn\'t check','Hi! This is how my new voice sounds.','Stopped at your spending limit. Press OK on the notice at the top to keep going.',
           'Paste a key first.','Couldn\'t reach the service. Check your internet connection.','It works.',
           'The key is right, but the account has no credits yet. Buy credits in the Claude Console (Billing).',

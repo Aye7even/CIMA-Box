@@ -58,8 +58,11 @@ struct LookSettings {
     uint32_t accent = 0xE8B05E, background = 0x14171E, panel = 0x1C212B, text = 0xDDE2EB;
     std::string picture;            // file name of the background picture in the settings folder ("" = none)
     float pictureShow = 0.35f;      // how strongly the picture shows through, 0.1 .. 0.8
+    bool pictureAnimate = true;     // an animated GIF plays; off shows its first frame
+    float panelSee = -1.f;          // how far the picture shows through the panels, 0 .. 0.6; below 0 = follows pictureShow
+    float roundness = 1.f;          // corners, 0 (square) .. 2
 };
-enum LookPreset { kLookDefault = 0, kLookMidnight = 1, kLookForest = 2, kLookRose = 3, kLookCount = 4 };
+enum LookPreset { kLookDefault = 0, kLookMidnight = 1, kLookForest = 2, kLookRose = 3, kLookOcean = 4, kLookSunset = 5, kLookGrape = 6, kLookMono = 7, kLookCount = 8 };
 void lookPreset(LookSettings& l, int preset);  // sets the four colors of a preset
 
 struct Settings {
@@ -108,6 +111,8 @@ struct Settings {
     std::string claudeKey, geminiKey, openaiKey;  // AI translation (natural, slang-aware)
     std::string msKey, msRegion;  // Microsoft Translator: an optional free backup (2 million characters a month)
     std::string niuKey;           // NiuTrans: an optional free backup that is reached from mainland China
+    int proxyMode = 0;            // every request: 0 = straight out, 1 = through Windows' own proxy setting, 2 = through proxyUrl
+    std::string proxyUrl;         // "host:port" or "socks5://host:port"
     bool aiBackup = true;         // with keys for two AIs, the other one covers lines the chosen one misses
     std::string claudeModel = "claude-haiku-5-5";
     std::string geminiModel = "gemini-3.5-flash-lite";
@@ -316,6 +321,7 @@ struct UiModel {
     float logoSize = 0;               // pixels
     uint64_t pictureTexture = 0;      // Settings > Look: the background picture, 0 = none
     float pictureW = 0, pictureH = 0;
+    bool pictureAnimated = false;     // it is a GIF with more than one frame
     std::string pictureMsg;           // why a picture couldn't be used
     std::vector<std::string> pictures;  // the pictures in the "backgrounds" folder, by file name
     bool captionsOnly = false;        // compact always-on-top view
@@ -367,6 +373,11 @@ struct UiModel {
     std::string changesSince;                // versions newer than this
     std::vector<ChatLine> chat;              // Text page, oldest first
     std::vector<ServiceStatus> services;     // ElevenLabs, Claude, Gemini, DeepL status pages
+    std::vector<Reach> reach;                // Settings > "Check what works from here": each service, asked from this PC
+    bool sampleCaptions = false;  // (for tests: the mini window shows its captions with Listen off)
+    bool reachBusy = false;
+    std::string proxyInUse;                  // the proxy requests go through right now ("" = none)
+    std::string listenPace;                  // what an hour of Listen sends at this PC's usual pace ("" = not known, or free)
     std::vector<UsageItem> usage;            // what's left, for the services in use
     Quota elevenQuota, deeplQuota;           // the Usage page: read from those accounts
     std::vector<ElevenDay> elevenDays;       // the Usage page: ElevenLabs credits for the last 7 days
@@ -391,6 +402,8 @@ struct UiModel {
     int bigPicture = -1;                     // a guide picture shown large
     int guideOpen = -1;                      // Settings: a key guide shown in a window (KeyGuide)
     int keyCheck[kGuideCount] = {};          // KeyCheck, for DeepL / Gemini / Claude / OpenAI / NiuTrans ("Check key")
+    int msCheck = 0;                         // the same for Microsoft Translator's key
+    std::string msCheckMsg;
     std::string keyCheckMsg[kGuideCount];
 
     // interface-only state
@@ -470,6 +483,7 @@ struct UiActions {
     std::string testSound;      // setup: say this once, nowhere but the output
     bool openLog = false;
     int checkKey = -1;          // KeyGuide whose key to try (DeepL, Gemini, Claude, OpenAI)
+    bool checkMsKey = false;    // try the Microsoft Translator key
     // ---- Features page
     std::string loadProfile, saveProfile, deleteProfile;
     bool copySetupCode = false, pasteSetupCode = false;
@@ -486,5 +500,8 @@ struct UiActions {
     bool screenClose = false;
     bool openCaptionWindow = false;
     bool spendOk = false;       // the spending notice was read: count the next limit from now
+    bool reachCheck = false;    // ask every service whether it answers from here
+    bool miniDrag = false;      // the mini window's top row was grabbed: move the window with the mouse
+    float miniGrowX = 0, miniGrowY = 0;  // its corner is being pulled: this much wider and taller
     std::string openUrl;        // a status page
 };

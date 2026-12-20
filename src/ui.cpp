@@ -30,6 +30,8 @@
 #include "changelog.h"
 #include "translate.h"
 
+void errorFixButtons(UiModel& m, UiActions& act, const std::string& e);  // (with the other pages, further down)
+
 namespace {
 
 // ---------------------------------------------------------------- palette
@@ -790,6 +792,7 @@ void localModels(Settings& c);
 // say can go to a cheaper service than your own voice (or the other way round).
 extern UiModel* gUi;  // the frame's model (set in uiDraw)
 bool moreRow(const char* id, const char* label, const char* inside);
+void keyBox(UiModel& m, UiActions& act, int which, std::string& key, const char* id);
 // More AI translation services, for where Claude, Gemini and OpenAI can't be reached (mainland China, for
 // example). Each is picked by name and needs only its key: its address and a quick model come with it.
 // (Addresses and model names are from each provider's own API pages.)
@@ -1601,6 +1604,10 @@ void voicePanel(UiModel& m, UiActions& act) {
 
     fieldLabel("Model");
     modelCombo(m.models, c.engine == kVoiceChanger, c.engine == kVoiceChanger ? c.stsModel : c.ttsModel);
+    const bool changer2 = c.engine == kVoiceChanger && c.runMode == kModeEleven && changerV2(c.stsModel);
+    if (changer2)
+        note("Voice Changer v2 follows your tone, rhythm and laughs more closely than v1. "
+             "Each phrase takes a little under a second longer to come back.");
 
     if (c.engine == kTranslate) {
         if (isAiService(c.translateService)) {
@@ -1611,6 +1618,37 @@ void voicePanel(UiModel& m, UiActions& act) {
     }
     const bool sts = c.engine == kVoiceChanger;
     const bool v4 = !sts && c.ttsModel.find("v4") != std::string::npos;
+    if (changer2) {
+        subheading("Voice Changer v2");
+        toggleRow("Expressive", &c.vs.changerExpressive);
+        if (c.vs.changerExpressive) {
+            note("For singing, character voices and big performances. Follows your pitch closely and keeps your key.");
+            sliderF("Pitch", &c.vs.changerPitch, -24.f, 24.f, "%+.0f");
+            note("Moves the voice up or down, in semitones. 12 is one octave.");
+        } else {
+            note("Off: what you say is fitted into the voice's own range.");
+            sliderF("Melody", &c.vs.changerMelody, 0.f, 1.f, "%.2f");
+            note("0 keeps your own intonation. 1 uses the voice's.");
+            sliderF("Cadence", &c.vs.changerCadence, 0.f, 1.f, "%.2f");
+            note("Moves your timing toward the voice's own pace and pauses.");
+            static const std::string kAccentIds[] = {"", "american", "british", "australian", "canadian", "indian", "nigerian", "scottish", "south_african"};
+            static const char* const kAccentNames[] = {"No accent picked", "American", "British", "Australian", "Canadian", "Indian", "Nigerian", "Scottish", "South African"};
+            int accent = 0;
+            for (int k = 1; k < 9; ++k)
+                if (c.vs.changerAccent == kAccentIds[k]) accent = k;
+            fieldLabel("Accent");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##changeraccent", T(kAccentNames[accent]))) {
+                for (int k = 0; k < 9; ++k)
+                    if (ImGui::Selectable(T(kAccentNames[k]), k == accent)) c.vs.changerAccent = kAccentIds[k];
+                ImGui::EndCombo();
+            }
+            sliderF("Accent strength", &c.vs.changerAccentStrength, 0.f, 1.f, "%.2f");
+            note("0 keeps your own accent. 1 takes on the accent in full.");
+        }
+        toggleRow("Remove background noise", &c.removeNoise);
+        note("Audio quality is under More output settings. Best plays Voice Changer v2 at its full 48 kHz.");
+    }
     gap(0.3f);
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
     const bool tune = ImGui::TreeNodeEx(T("Fine-tune the voice##tune"), ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
@@ -1621,12 +1659,13 @@ void voicePanel(UiModel& m, UiActions& act) {
     }
     sliderF("Stability", &c.vs.stability, 0.f, 1.f, "%.2f");
     sliderF("Similarity", &c.vs.similarity, 0.f, 1.f, "%.2f");
-    ImGui::BeginDisabled(v4);
+    ImGui::BeginDisabled(v4 || changer2);
     sliderF("Style", &c.vs.style, 0.f, 1.f, "%.2f");
     if (!sts) sliderF("Speed", &c.vs.speed, 0.7f, 1.2f, "%.2f");
     toggleRow("Speaker boost", &c.vs.speakerBoost);
     ImGui::EndDisabled();
-    if (sts) toggleRow("Remove background noise", &c.removeNoise);
+    if (sts && !changer2) toggleRow("Remove background noise", &c.removeNoise);
+    if (changer2) note("Voice Changer v2 doesn't use Style or Speaker boost.");
     if (v4) note("v4 models take stability and similarity (plus clone strength for professional clones).");
 
     // Clone strength: Eleven v4 with a professional voice clone only.
@@ -1708,8 +1747,11 @@ void outputPanel(UiModel& m, UiActions& act) {
     note(c.quality == kQualityStandard ? "24 kHz. Smallest download and upload, so the lowest delay. Any plan."
          : c.quality == kQualityHigh   ? "44.1 kHz MP3 at 192 kbps, like the website. Needs Creator or above. Changer also "
                                          "gets your voice at full quality (a little more upload time)."
-                                       : "44.1 kHz uncompressed, the best ElevenLabs sends. Needs Pro or above. Changer also "
-                                         "gets your voice at full quality (a little more upload time).");
+         : c.engine == kVoiceChanger && c.runMode == kModeEleven && changerV2(c.stsModel)
+             ? "48 kHz uncompressed, the full quality of Voice Changer v2. Changer also gets your voice at full quality "
+               "(a little more upload time)."
+             : "44.1 kHz uncompressed, the best ElevenLabs sends. Needs Pro or above. Changer also "
+               "gets your voice at full quality (a little more upload time).");
     if (!m.qualityNote.empty()) note(m.qualityNote, kBusy);
     toggleRow("Pass my mic through when off", &c.passthrough);
     note(c.passthrough ? "With the voice changer switched off, your own voice goes to the output instead, so other "
@@ -1782,6 +1824,53 @@ const ServiceStatus* troubleInUse(const UiModel& m) {
         if (((st.name == "ElevenLabs" && m.cfg.runMode == kModeEleven) || st.name == translator) && (st.health == kHealthMinor || st.health == kHealthMajor))
             return &st;
     return nullptr;
+}
+
+// Settings > Updates and help > Connection: the proxy everything is sent through, and whether each
+// service answers from this PC right now.
+void connectionRows(UiModel& m, UiActions& act) {
+    Settings& c = m.cfg;
+    static const char* const kProxy[] = {"No proxy", "Windows' proxy", "This address"};
+    fieldLabel("Proxy");
+    segmented("##proxy", kProxy, 3, &c.proxyMode, ImGui::GetContentRegionAvail().x);
+    if (c.proxyMode == 2) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##proxyurl", "127.0.0.1:7890", &c.proxyUrl);
+        note("The address your VPN or proxy app shows. An HTTP proxy as host:port, a SOCKS one as socks5://host:port.");
+    } else if (c.proxyMode == 1) {
+        if (m.proxyInUse.empty()) {
+            note("Windows has no proxy switched on right now (Windows Settings > Network & internet > Proxy), so nothing goes through one.");
+        } else {
+            char b[300];
+            std::snprintf(b, sizeof(b), TF("Going through %s, the proxy set in Windows."), m.proxyInUse.c_str());
+            note(b);
+        }
+    } else {
+        note("For where a service can't be reached directly, such as mainland China: everything CIMA Box sends then goes through your VPN or proxy app.");
+    }
+    gap(0.25f);
+    ImGui::BeginDisabled(m.reachBusy);
+    if (button(m.reachBusy ? "Checking" : "Check what works from here")) act.reachCheck = true;
+    ImGui::EndDisabled();
+    if (m.reach.empty()) {
+        note("Asks each service whether it answers from this PC, through the proxy above. No key is sent.");
+        return;
+    }
+    gap(0.15f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (const Reach& r : m.reach) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float rowH = ImGui::GetTextLineHeight();
+        dl->AddCircleFilled(ImVec2(p.x + em() * 0.3f, p.y + rowH * 0.55f), em() * 0.24f,
+                            col(healthColor(r.state == kReachYes ? kHealthOk : r.state == kReachNo ? kHealthMajor : kHealthUnknown)), 16);
+        dl->AddText(ImVec2(p.x + em() * 0.9f, p.y), col(kText), r.name);
+        char b[80];
+        if (r.state == kReachYes) std::snprintf(b, sizeof(b), TF("Answers (%d ms)"), r.ms);
+        else std::snprintf(b, sizeof(b), "%s", T(r.state == kReachNo ? "No answer" : "Checking"));
+        dl->AddText(ImVec2(p.x + em() * 13.f, p.y), col(r.state == kReachNo ? kDanger : kMuted), b);
+        ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, rowH + em() * 0.15f));
+    }
+    note("GitHub is where updates and the optional downloads come from. Hugging Face is where the models for Local Voice come from.");
 }
 
 // One line per service: a dot, the name, what its status page says. Click to open the page.
@@ -2023,12 +2112,16 @@ const Findable kFindables[] = {
     {"Picture strength", kPageSettings, "Look", "background picture image wallpaper strength", nullptr},
     {"Save settings in", kPageSettings, "General", "settings file location folder portable appdata", nullptr},
     {"Show keys", kPageSettings, "Accounts", "show api keys reveal hide", nullptr},
+    {"Turn my voice on and off", kPageSettings, "Hotkeys", "hotkey key shortcut toggle voice changer on off master switch mute", nullptr},
+    {"Next language", kPageSettings, "Hotkeys", "hotkey key shortcut switch change language they hear target cycle", nullptr},
+    {"Proxy", kPageSettings, "Updates and help", "proxy vpn socks http china mainland blocked firewall network connection clash v2ray", nullptr},
+    {"Check what works from here", kPageSettings, "Updates and help", "reach reachable blocked china mainland test connection service answers network", nullptr},
     {"Warn me about spending", kPageSettings, "Accounts", "spending limit warn money cost credits budget", TOGGLE(spendWarn)},
     {"ElevenLabs credits per session", kPageSettings, "Accounts", "spending limit elevenlabs credits session cost", nullptr},
     {"AI translation per session (US$)", kPageSettings, "Accounts", "spending limit ai tokens dollars cost session", nullptr},
     {"Fish Audio per session (US$)", kPageSettings, "Accounts", "spending limit fish audio dollars cost session", nullptr},
     {"DeepL letters per session", kPageSettings, "Accounts", "spending limit deepl letters characters cost session", nullptr},
-    {"NiuTrans key (optional)", kPageSettings, "Accounts", "niutrans backup translator china free key deepl blocked", nullptr},
+    {"NiuTrans API key", kPageSettings, "Accounts", "niutrans backup translator china free key deepl blocked", nullptr},
     {"Microsoft letters per session", kPageSettings, "Accounts", "spending limit microsoft azure letters characters cost session", nullptr},
     {"Stop talking and listening at the limit", kPageSettings, "Accounts", "spending limit stop cut off", TOGGLE(spendStop)},
     {"Switch Listen off when I'm away", kPageSettings, "Accounts", "still listening there away idle afk forgot left on credits save auto off", nullptr},
@@ -2211,7 +2304,7 @@ void findWindow(UiModel& m) {
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) selected = std::max(0, selected - 1);
     selected = std::max(0, std::min(selected, int(hits.size()) - 1));
     const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
-    static const char* const kPageNames[] = {"My voice", "Listen", "VR", "Settings", "Text", "Extra features", "Home"};
+    static const char* const kPageNames[] = {"My voice", "Listen", "VR", "Settings", "Text", "Extra features", "Home", "Usage", "Local Voice"};  // in Page order
     gap(0.3f);
     if (hits.empty()) note("Nothing by that name. Try another word, like \"swear\", \"key\" or \"chatbox\".");
     for (size_t i = 0; i < hits.size(); ++i) {
@@ -3464,6 +3557,8 @@ void captionsPanel(UiModel& m, UiActions& act, ImVec2 size) {
     ImGui::SameLine();
     if (button("Clear", false, clearW)) act.clearCaptions = true;
     listenStatus(m);
+    if (!m.listen.error.empty()) errorFixButtons(m, act, m.listen.error);
+    if (!m.listenPace.empty()) note(m.listenPace);
     gap(0.2f);
 
     ImGui::BeginChild("feed", ImVec2(0, 0), 0, ImGuiWindowFlags_NoBackground);
@@ -3793,7 +3888,10 @@ void settingsPage(UiModel& m, UiActions& act) {
     fieldLabel("Colors");
     static const char* const kPresetNames[] = {"Default", "Midnight", "Forest", "Rose"};
     int preset = look.preset;
-    if (segmented("##lookpreset", kPresetNames, kLookCount, &preset)) lookPreset(look, preset);
+    if (segmented("##lookpreset", kPresetNames, 4, &preset)) lookPreset(look, preset);
+    static const char* const kMorePresetNames[] = {"Ocean", "Sunset", "Grape", "Mono"};
+    int more = look.preset - 4;
+    if (segmented("##lookpreset2", kMorePresetNames, 4, &more)) lookPreset(look, more + 4);
     gap(0.2f);
     bool changed = false;
     // Two to a row where the names fit, one under the other where they don't.
@@ -3811,11 +3909,18 @@ void settingsPage(UiModel& m, UiActions& act) {
     fieldLabel("Background picture");
     if (look.picture.empty()) {
         if (button("Choose a picture")) act.pickPicture = true;
-        note("A JPEG or PNG. It's copied into CIMA Box's settings folder, so you can move or delete the original.");
+        note("A JPEG, PNG or GIF. It's copied into CIMA Box's settings folder, so you can move or delete the original.");
+        note("Animated GIFs work too, up to 24 MB.");
     } else {
         buttonPair("Choose another", "Remove", act.pickPicture, act.clearPicture);
         float show = look.pictureShow * 100.f;
         if (sliderF("Picture strength", &show, 10.f, 80.f, "%.0f%%")) look.pictureShow = show / 100.f;
+        float see = (look.panelSee >= 0.f ? look.panelSee : std::min(0.45f, look.pictureShow * 0.6f)) * 100.f;
+        if (sliderF("Panels see-through", &see, 0.f, 60.f, "%.0f%%")) look.panelSee = see / 100.f;
+        if (m.pictureAnimated) {
+            toggleRow("Play the animation", &look.pictureAnimate);
+            note("Off shows the first frame. A long or large GIF is made smaller so it stays light on the graphics card.");
+        }
     }
     {   // Pictures kept in a folder of their own: put some there, then pick one from the list.
         const std::string current = look.picture.rfind("backgrounds/", 0) == 0 ? look.picture.substr(12) : std::string();
@@ -3830,9 +3935,11 @@ void settingsPage(UiModel& m, UiActions& act) {
         }
         ImGui::SameLine();
         if (button("Open the folder", false, openW)) act.openPictures = true;
-        note("Put JPEG or PNG pictures in the folder and they show up in this list.");
+        note("Put JPEG, PNG or GIF pictures in the folder and they show up in this list.");
     }
     if (!m.pictureMsg.empty()) note(m.pictureMsg, kDanger);
+    float corners = look.roundness * 100.f;
+    if (sliderF("Rounded corners", &corners, 0.f, 200.f, "%.0f%%")) look.roundness = std::round(corners / 10.f) * 0.1f;
     if (button("Back to the original look")) {
         look = LookSettings();  // the original look has no picture either
         act.clearPicture = true;
@@ -3853,26 +3960,31 @@ void settingsPage(UiModel& m, UiActions& act) {
     if (button(m.loading ? "Loading voices" : "Load voices and models", true)) act.loadCatalog = true;
     ImGui::EndDisabled();
     if (!m.catalogMsg.empty()) note(T(m.catalogMsg));
-    apiKeyField("DeepL API key", "##deeplkey", c.deeplKey, m.showKey,
-                "Recommended: fast translations, and the backup when the AI is slow or busy.");
+    keyBox(m, act, kGuideDeepL, c.deeplKey, "##deeplkey");
+    note("Recommended: fast translations, and the backup when the AI is slow or busy.");
     guideLink(m, kGuideDeepL);
-    apiKeyField("Claude API key", "##claudekey", c.claudeKey, m.showKey,
-                "Recommended (or Gemini or OpenAI): natural translations with dialects and slang.");
+    keyBox(m, act, kGuideClaude, c.claudeKey, "##claudekey");
+    note("Recommended (or Gemini or OpenAI): natural translations with dialects and slang.");
     guideLink(m, kGuideClaude);
-    apiKeyField("Gemini API key", "##geminikey", c.geminiKey, m.showKey,
-                "Recommended (or Claude): the same, free to start.");
+    keyBox(m, act, kGuideGemini, c.geminiKey, "##geminikey");
+    note("Recommended (or Claude): the same, free to start.");
     guideLink(m, kGuideGemini);
-    apiKeyField("OpenAI API key", "##openaikey", c.openaiKey, m.showKey,
-                "Another choice for the same: natural translations with dialects and slang.");
+    keyBox(m, act, kGuideOpenAI, c.openaiKey, "##openaikey");
+    note("Another choice for the same: natural translations with dialects and slang.");
     guideLink(m, kGuideOpenAI);
     apiKeyField("Microsoft Translator key (optional)", "##mskey", c.msKey, m.showKey,
                 "A free backup: 2 million characters a month and 100+ languages. Needs a Microsoft Azure account.");
     if (!c.msKey.empty()) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##msregion", T("Region, only if Azure shows one (like westus)"), &c.msRegion);
+        ImGui::BeginDisabled(m.msCheck == kChecking);
+        if (button(m.msCheck == kChecking ? "Checking" : "Check key")) act.checkMsKey = true;
+        ImGui::EndDisabled();
+        if (m.msCheck == kCheckGood) note(T(m.msCheckMsg), kVoices[2]);
+        else if (m.msCheck == kCheckBad) note(T(m.msCheckMsg), kDanger);
     }
-    apiKeyField("NiuTrans key (optional)", "##niukey", c.niuKey, m.showKey,
-                "A free backup for where DeepL can't be reached, such as mainland China. A free allowance every day.");
+    keyBox(m, act, kGuideNiu, c.niuKey, "##niukey");
+    note("Optional: a free backup for where DeepL can't be reached, such as mainland China. A free allowance every day.");
     guideLink(m, kGuideNiu);
     gap(0.2f);
     toggleRow("Show keys", &m.showKey);
@@ -3965,6 +4077,15 @@ void settingsPage(UiModel& m, UiActions& act) {
     keyBinder(m, 16, c.fx.listenKey);
     note(kGlobalHotkey ? "One press switches Listen on, the next switches it off. Works while a game has focus."
                        : "One press switches Listen on, the next switches it off.");
+    fieldLabel("Turn my voice on and off");
+    keyBinder(m, 17, c.fx.onKey);
+    note("The same as the switch at the top right: off, nothing you say is changed, translated or sent.");
+    fieldLabel("Next language");
+    keyBinder(m, 18, c.fx.langKey);
+    note("Each press makes them hear the next of the languages you used lately.");
+    gap(0.3f);
+    note("More keys sit with what they belong to, on Extra features: Stop speaking and Real voice (More hotkeys), the Cancel key "
+         "(Cancel before it's spoken), and the keys for the caption window and screen translation.");
     ImGui::EndChild();
     } else {
     beginPanel("setupdates", ImVec2(colW, avail.y), "Updates");
@@ -4078,6 +4199,8 @@ void settingsPage(UiModel& m, UiActions& act) {
     note("Checked every few minutes. If something breaks while a service shows problems, it's on their side.");
     gap(0.15f);
     serviceRows(m, act);
+    subheading("Connection");
+    connectionRows(m, act);
     ImGui::EndChild();
     second();
     beginPanel("setabout", ImVec2(colW, avail.y), "About");
@@ -4827,7 +4950,7 @@ void setupWelcome() {
 }
 
 // Where the voices come from. Only ever one of the three is in use.
-void setupService(UiModel& m) {
+void setupService(UiModel& m, UiActions& act) {
     Settings& c = m.cfg;
     setupTitle("Where should the voices come from?", "Pick one. Only one is in use at a time, and you can switch whenever you like.");
     struct Opt { int mode, icon; const char* title; const char* desc; };
@@ -4843,6 +4966,38 @@ void setupService(UiModel& m) {
             if (o.mode == kModeLocal && m.setupAi != kSetupLocal) m.setupAi = kSetupLocal;  // (a model on this PC goes with it; the next screens still offer the others)
         }
         ImGui::PopID();
+    }
+    gap(0.3f);
+    // Where some of these are blocked (mainland China, a school or office network): find out which
+    // answer from here, and start from those. ElevenLabs stays the first choice wherever it answers.
+    if (moreRow("##setupreach", "Something doesn't open where you are?", "A proxy, and a check of which services answer from here, such as in mainland China")) {
+        connectionRows(m, act);
+        if (!m.reach.empty() && !m.reachBusy) {
+            const auto answers = [&m](const char* name) {
+                for (const Reach& r : m.reach)
+                    if (std::strcmp(r.name, name) == 0) return r.state == kReachYes;
+                return false;
+            };
+            gap(0.2f);
+            if (answers("ElevenLabs")) {
+                note("ElevenLabs answers from here, so the first choice above will work.", kVoices[2]);
+            } else {
+                note("ElevenLabs doesn't answer from here. Set a proxy above and check again, or carry on with the services that do answer.", kText);
+                if (button("Set up with what answers from here", true)) {
+                    c.runMode = answers("Fish Audio") ? kModeFish : kModeLocal;
+                    if (answers("NiuTrans")) m.setupBackup = kGuideNiu;
+                    m.setupAi = kSetupLocal;
+                    for (const OtherAiPreset& p : kOtherAiPresets)
+                        if (answers(p.name)) {
+                            otherAiUse(c, &p);
+                            m.setupAi = kSetupOther;
+                            break;
+                        }
+                }
+                note("That picks Fish Audio for the voices if it answers (Local Voice if not), NiuTrans as the backup translator, and the first AI "
+                     "service that answers. The next screens show each choice, and you can change any of them.");
+            }
+        }
     }
     gap(0.3f);
     note("Later, this box at the top left switches between them:", kText);
@@ -5256,7 +5411,7 @@ void setupView(UiModel& m, UiActions& act) {
     switch (step) {
     case kStepLanguage: setupLanguage(m); break;
     case kStepWelcome: setupWelcome(); break;
-    case kStepService: setupService(m); break;
+    case kStepService: setupService(m, act); break;
     case kStepKey:
         if (m.cfg.runMode == kModeLocal) setupLocal(m, act);
         else if (m.cfg.runMode == kModeFish) setupFishKey(m, act);
@@ -6756,15 +6911,17 @@ ImVec4 toward(const ImVec4& a, const ImVec4& b, float t) { return ImVec4(a.x + (
 
 // Recolours the whole app from the four colours someone picked. The original look keeps its exact
 // hand-tuned shades; anything else gets its in-between shades worked out from the four.
+static float gStyleScale = 1.f;  // the screen's scale, which the corner sizes are multiplied by
 void applyLook(const LookSettings& l, bool picture) {
     static LookSettings last;
     static bool lastPicture = false, first = true;
     if (!first && std::memcmp(&last.accent, &l.accent, sizeof(uint32_t) * 4) == 0 && last.textScale == l.textScale &&
-        lastPicture == picture && last.pictureShow == l.pictureShow)
+        lastPicture == picture && last.pictureShow == l.pictureShow && last.panelSee == l.panelSee && last.roundness == l.roundness)
         return;
     first = false;
     last.accent = l.accent; last.background = l.background; last.panel = l.panel; last.text = l.text;
     last.textScale = l.textScale; last.pictureShow = l.pictureShow; lastPicture = picture;
+    last.panelSee = l.panelSee; last.roundness = l.roundness;
     LookSettings d;
     const bool original = l.accent == d.accent && l.background == d.background && l.panel == d.panel && l.text == d.text;
     if (original) {
@@ -6790,8 +6947,13 @@ void applyLook(const LookSettings& l, bool picture) {
     }
     kLabel = kMuted;
     kVoices[0] = kSignal;
-    gPanelAlpha = picture ? std::max(0.55f, 1.f - l.pictureShow * 0.6f) : 1.f;
+    gPanelAlpha = !picture ? 1.f : l.panelSee >= 0.f ? 1.f - std::min(0.6f, l.panelSee) : std::max(0.55f, 1.f - l.pictureShow * 0.6f);
     styleColors();
+    {
+        ImGuiStyle& s = ImGui::GetStyle();
+        const float r = gStyleScale * std::min(2.f, std::max(0.f, l.roundness));
+        s.ChildRounding = 12 * r; s.FrameRounding = 7 * r; s.PopupRounding = 10 * r; s.GrabRounding = 6 * r; s.ScrollbarRounding = 6 * r;
+    }
     // ImGui 1.92 takes a new base size at the start of the next frame (the same way its own style editor does).
     ImGui::GetStyle().FontSizeBase = ImGui::GetStyle()._NextFrameFontSizeBase = 16.f * std::min(1.3f, std::max(0.85f, l.textScale));
 }
@@ -6820,6 +6982,7 @@ void uiSetup(float scale) {
     styleColors();
 
     s.ScaleAllSizes(scale);
+    gStyleScale = scale;
     s.FontSizeBase = 16.0f;  // Settings > Look > Text size scales this (applyLook)
     s.FontScaleDpi = scale;
     loadFonts();
@@ -6834,6 +6997,10 @@ void lookPreset(LookSettings& l, int preset) {
         {0x7AA2F7, 0x0B0D13, 0x141822, 0xDCE3F2},  // Midnight: blue on near-black
         {0x7FD6A4, 0x0F1512, 0x17201B, 0xDCE8E0},  // Forest: green on dark green-grey
         {0xE59AD0, 0x17121A, 0x221A26, 0xEDE0EA},  // Rose: pink on plum
+        {0x5CC8D8, 0x0C1418, 0x142027, 0xDAE8EC},  // Ocean: teal on deep blue-grey
+        {0xF08A5D, 0x1A1310, 0x261C17, 0xF0E4DC},  // Sunset: orange on warm brown
+        {0xB79CF5, 0x131019, 0x1D1826, 0xE6E0F2},  // Grape: violet on dark purple
+        {0xD9D9D9, 0x101010, 0x1A1A1A, 0xE6E6E6},  // Mono: grey on black
     };
     if (preset < 0 || preset >= kLookCount) return;
     l.preset = preset;

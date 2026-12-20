@@ -1,5 +1,6 @@
 #include "livestt.h"
 #include "usagecount.h"
+#include "http.h"
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -296,6 +297,7 @@ bool LiveStt::connect(const Options& o) {
         curl_slist* hdrs = curl_slist_append(nullptr, ("xi-api-key: " + o.apiKey).c_str());
         ConnectWatch watch{Clock::now() + std::chrono::seconds(6), &quit_};
         curl_easy_setopt(h, CURLOPT_URL, url.c_str());
+        applyProxy(h);
         curl_easy_setopt(h, CURLOPT_HTTPHEADER, hdrs);
         curl_easy_setopt(h, CURLOPT_CONNECT_ONLY, 2L);  // WebSocket: do the upgrade, then it's ours
         curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 5L);

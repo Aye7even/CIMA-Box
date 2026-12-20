@@ -120,6 +120,7 @@ const Language* findLanguage(const std::string& code);
 // Tries a key with the smallest possible request. msg says what happened, in plain words.
 // service: kDeepL, kNiutrans, kClaude, kGemini or kOpenAI. Blocks for up to ~20 s, so run it off the UI thread.
 bool checkServiceKey(int service, const std::string& key, std::string& msg);
+bool checkMicrosoftKey(const std::string& key, const std::string& region, std::string& msg);  // (its key comes with a region)
 
 // kOtherAi: the models a key can use at an address (not every service lists them), and one tiny request to
 // see that address, key and model work together. Both block for up to ~20 s, so run them off the UI thread.

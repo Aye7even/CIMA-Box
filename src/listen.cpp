@@ -269,6 +269,8 @@ struct Listener::Impl {
     std::unique_ptr<LiveStt> liveStt;           // made by start()
     bool liveThis = false;                      // capThread: this phrase is being streamed
     size_t liveSent = 0;                        // capThread: how much of it has gone
+    size_t liveLooked = 0;                      // capThread: how much of it had been checked for a voice
+    bool liveHeld = false;                      // capThread: it has gone quiet, and the quiet isn't being sent
     std::atomic<bool> liveAccept{false};        // words arriving now belong to the phrase being spoken
     std::atomic<long long> liveBeganMs{0};
     std::string liveText;                       // mtx: the words so far (or the finished phrase's)
@@ -610,19 +612,39 @@ struct Listener::Impl {
             hearing = open;
             // Captions while they talk, streamed: begin when a phrase opens (also right after a long
             // one was cut), send what's new every block, hand it in when it ends.
+            bool liveWaiting = false;  // a voice hasn't been found in it yet: nothing paid hears it meanwhile
             if (open && !liveThis && !done) {
-                bool want;
+                bool want, voiceFirst;
                 LiveStt::Options o;
                 {
                     std::lock_guard<std::mutex> lk(mtx);
                     want = cfg.liveCaptions && !cfg.apiKey.empty() && hearingOf(cfg) == 0;  // (ElevenLabs' live transcription)
+                    voiceFirst = cfg.s.skipNoVoice && !cfg.soundLabels;
                     o.apiKey = cfg.apiKey;
                     o.language = onlyLanguage(cfg.s) ? std::string() : cfg.s.fromLang;  // only this language: it says what it heard
                     o.timestamps = cfg.s.tellApart && cfg.s.apartHere;  // when each word was said: for who said it
                 }
+                // Streaming is paid by the second, so it waits for a voice: music, a slammed door or a
+                // keyboard is looked at on this PC first (the check a finished phrase gets). No words
+                // are lost: what was held goes out when streaming begins.
+                CleanSound* const ear = want && voiceFirst && liveStt && liveStt->available() ? cleanSoundEngine() : nullptr;
+                if (ear && ear->installed()) {
+                    const std::vector<int16_t>& sofar = seg.current();
+                    if (sofar.size() < liveLooked) liveLooked = 0;
+                    want = false;
+                    liveWaiting = true;
+                    if (sofar.size() >= size_t(Segmenter::kRate) * 2 / 5 && sofar.size() >= liveLooked + size_t(Segmenter::kRate) / 5) {
+                        liveLooked = sofar.size();
+                        const std::vector<int16_t> tail(sofar.end() - long(std::min(sofar.size(), size_t(Segmenter::kRate))), sofar.end());
+                        float voiced = 0;
+                        want = !ear->speechSeconds(tail, voiced) || voiced >= 0.2f;
+                    }
+                }
                 if (want && liveStt && liveStt->available()) {
                     liveStt->begin(o);
                     liveThis = true;
+                    liveHeld = false;
+                    liveWaiting = false;
                     liveSent = 0;
                     liveBeganMs = std::chrono::duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
                     liveAccept = true;
@@ -631,16 +653,17 @@ struct Listener::Impl {
             if (liveThis && open && !done) {
                 const std::vector<int16_t>& sofar = seg.current();
                 if (sofar.size() < liveSent) liveSent = 0;
-                if (sofar.size() > liveSent) {
+                liveHeld = seg.quietMs() > 200;  // quiet isn't sent: it goes out with the next words, if any come
+                if (!liveHeld && sofar.size() > liveSent) {
                     liveStt->audio(sofar.data() + liveSent, sofar.size() - liveSent);
                     liveSent = sofar.size();
                 }
             }
-            if (open && !done && !liveThis) showLiveWords(seg.current());
+            if (open && !done && !liveThis && !liveWaiting) showLiveWords(seg.current());
             if (done) {
                 std::shared_future<LiveText> words;
                 if (liveThis) {
-                    if (phrase.size() > liveSent) liveStt->audio(phrase.data() + liveSent, phrase.size() - liveSent);
+                    if (!liveHeld && phrase.size() > liveSent) liveStt->audio(phrase.data() + liveSent, phrase.size() - liveSent);
                     liveAccept = false;
                     words = liveStt->commit();
                     liveThis = false;
@@ -1372,7 +1395,7 @@ struct Listener::Impl {
                     return;
                 }
                 trMs = msSince(tTr);
-                static std::string lastVia;  // say when another service had to step in, and when that ends
+                static thread_local std::string lastVia;  // say when another service had to step in, and when that ends
                 if (translator.via != lastVia && (translator.via.find('(') != std::string::npos || lastVia.find('(') != std::string::npos))
                     logLine("Listen translated with " + translator.via);
                 lastVia = translator.via;

@@ -283,3 +283,84 @@ std::vector<ServiceStatus> StatusWatcher::state() const {
     std::lock_guard<std::mutex> lk(p_->mtx);
     return p_->st;
 }
+
+// ---------------------------------------------------------------- can it be reached from here
+
+namespace {
+
+struct Site {
+    const char* name;
+    const char* url;  // any answer at all, even "no key", means it can be reached
+};
+const Site kSites[] = {
+    {"ElevenLabs", "https://api.elevenlabs.io/v1/models"},
+    {"Fish Audio", "https://api.fish.audio/model"},
+    {"DeepL", "https://api-free.deepl.com/v2/languages"},
+    {"Microsoft Translator", "https://api.cognitive.microsofttranslator.com/languages?api-version=3.0"},
+    {"NiuTrans", "https://api.niutrans.com"},
+    {"Claude", "https://api.anthropic.com/v1/models"},
+    {"Gemini", "https://generativelanguage.googleapis.com/v1beta/models"},
+    {"OpenAI", "https://api.openai.com/v1/models"},
+    {"GLM (Zhipu)", "https://open.bigmodel.cn/api/paas/v4/models"},
+    {"DeepSeek", "https://api.deepseek.com/models"},
+    {"Qwen (Alibaba Cloud)", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"},
+    {"SiliconFlow", "https://api.siliconflow.cn/v1/models"},
+    {"Kimi (Moonshot)", "https://api.moonshot.cn/v1/models"},
+    {"GitHub", "https://api.github.com"},
+    {"Hugging Face", "https://huggingface.co"},
+};
+const int kSiteCount = int(sizeof(kSites) / sizeof(kSites[0]));
+
+std::mutex gReachMx;
+std::vector<Reach> gReach;
+std::vector<std::thread> gReachThreads;
+std::atomic<bool> gReachCancel{false};
+std::atomic<int> gReachLeft{0};
+
+}  // namespace
+
+void reachStart() {
+    if (gReachLeft.load() > 0) return;
+    for (std::thread& t : gReachThreads)
+        if (t.joinable()) t.join();
+    gReachThreads.clear();
+    {
+        std::lock_guard<std::mutex> lk(gReachMx);
+        gReach.assign(size_t(kSiteCount), Reach());
+        for (int i = 0; i < kSiteCount; ++i) gReach[size_t(i)].name = kSites[i].name;
+    }
+    gReachLeft = kSiteCount;
+    for (int i = 0; i < kSiteCount; ++i)
+        gReachThreads.emplace_back([i] {
+            Http http;
+            http.cancel = &gReachCancel;
+            HttpRequest r;
+            r.url = kSites[i].url;
+            r.timeoutSec = 8;
+            long status = 0;
+            std::string body, err;
+            const auto began = std::chrono::steady_clock::now();
+            const bool answered = http.perform(r, status, body, err) && status > 0;
+            const int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+            {
+                std::lock_guard<std::mutex> lk(gReachMx);
+                gReach[size_t(i)].state = answered ? kReachYes : kReachNo;
+                gReach[size_t(i)].ms = ms;
+            }
+            --gReachLeft;
+        });
+}
+
+std::vector<Reach> reachState() {
+    std::lock_guard<std::mutex> lk(gReachMx);
+    return gReach;
+}
+
+bool reachBusy() { return gReachLeft.load() > 0; }
+
+void reachStop() {
+    gReachCancel = true;
+    for (std::thread& t : gReachThreads)
+        if (t.joinable()) t.join();
+    gReachThreads.clear();
+}

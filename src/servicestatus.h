@@ -35,6 +35,19 @@ private:
     std::unique_ptr<Impl> p_;
 };
 
+// Does each service answer from this PC right now, through the proxy in use? (Not its status page:
+// whether it can be reached at all from here, which is what differs by country and network.)
+enum ReachState { kReachChecking = 0, kReachYes, kReachNo };
+struct Reach {
+    const char* name = "";
+    int state = kReachChecking;
+    int ms = 0;  // how long the answer took
+};
+void reachStart();                // asks them all at once; does nothing while a check is running
+std::vector<Reach> reachState();  // empty until the first check
+bool reachBusy();
+void reachStop();                 // before the app closes
+
 // The two formats, exposed for testing. False if the text isn't that format.
 bool parseStatuspage(const std::string& json, int& health, std::string& detail);
 bool parseIncidentIo(const std::string& json, int& health, std::string& detail);

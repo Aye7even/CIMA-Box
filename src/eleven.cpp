@@ -264,6 +264,18 @@ bool Eleven::speechToSpeech(const std::string& voiceId, const std::string& model
         parts.push_back({"file_format", "pcm_s16le_16", "", ""});  // raw 16 kHz mono input = smallest upload
     }
     parts.push_back({"model_id", modelId, "", ""});
+    if (changerV2(modelId)) {  // the older models refuse these, and each one is refused in the wrong mode
+        auto amount = [](float v) { return json(std::lround(v * 100.f) / 100.0).dump(); };
+        if (vs.changerExpressive) {
+            parts.push_back({"voice_changer_mode", "singing", "", ""});
+            if (std::lround(vs.changerPitch) != 0) parts.push_back({"pitch_shift_semitones", std::to_string(std::lround(vs.changerPitch)), "", ""});
+        } else {
+            if (vs.changerMelody > 0.f) parts.push_back({"melody_strength", amount(vs.changerMelody), "", ""});
+            if (vs.changerCadence > 0.f) parts.push_back({"cadence_strength", amount(vs.changerCadence), "", ""});
+            if (!vs.changerAccent.empty()) parts.push_back({"target_accent", vs.changerAccent, "", ""});
+            if (vs.changerAccentStrength > 0.f) parts.push_back({"accent_strength", amount(vs.changerAccentStrength), "", ""});
+        }
+    }
     parts.push_back({"voice_settings", settings.dump(), "", ""});
     parts.push_back({"remove_background_noise", removeNoise ? "true" : "false", "", ""});
     HttpRequest r;

@@ -63,6 +63,9 @@ public:
 
     std::atomic<bool> use{false};  // the setting: Local Voice speaks with this
     bool ready() const;            // `use`, and it's installed and hasn't failed to load
+    // Switched off: gives its model's memory (the graphics card's too) back now, not when the app
+    // closes. False while a line is still being worked on: ask again in a moment.
+    bool release();
     // Whether it speaks this language ("ko", "pt-BR"): all of them.
     bool speaks(const std::string& languageCode) const;
 

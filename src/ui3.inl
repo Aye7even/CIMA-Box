@@ -639,7 +639,9 @@ ErrorFix errorFix(const std::string& e) {
     auto has = [&e](const char* s) { return e.find(s) != std::string::npos; };
     if (has("microphone")) return {"Pick a microphone", "Microphone", true};
     if (has("output device")) return {"Pick where it goes", "Send the new voice to", true};
-    if (has("API key") || has("key was rejected")) return {"Open Accounts", "Accounts", false};
+    if (has("API key") || has("Add your ") || (has("key") && (has("rejected") || has("refused") || has("didn't accept"))))
+        return {"Open Accounts", "Accounts", false};
+    if (has("no credit left") || has("No credit left") || has("free characters are used up")) return {"Open Accounts", "Accounts", false};
     if (has("translation service") || has("Switch to DeepL") || has("DeepL key")) return {"Change the service", "Translation service", false};
     if (has("Pick a voice")) return {"Pick a voice", "Voice", false};
     if (has("spoken language")) return {"Pick your language", "I speak", false};
@@ -1610,11 +1612,12 @@ void miniView(UiModel& m, UiActions& act) {
     const char* stText = T(st.text);
     dl->AddText(ImVec2(x, p.y + (rowH - em()) * 0.5f), col(st.color), stText);
     x += ImGui::CalcTextSize(stText).x + em() * 0.8f;
-    const float backW = em() * 7.5f;
+    const float backW = rowH * 2 + em() * 0.2f;  // the pin, and the way back to the full window
     std::string pair;
-    if (c.engine == kTranslate) {
-        const Language* from = findLanguage(c.spokenLang);
-        const Language* to = findLanguage(c.targetLang);
+    {   // your own two languages while you are translated, otherwise the two Listen works with
+        const bool voice = c.engine == kTranslate;
+        const Language* from = findLanguage(voice ? c.spokenLang : c.listen.fromLang);
+        const Language* to = findLanguage(voice ? c.targetLang : c.listen.toLang);
         pair = std::string(from ? from->code : "auto") + " > " + (to ? to->code : "?");
         for (char& ch : pair) ch = char(std::toupper(static_cast<unsigned char>(ch)));
     }
@@ -1626,8 +1629,73 @@ void miniView(UiModel& m, UiActions& act) {
         dl->AddRectFilled(a, ImVec2(a.x + pairW, a.y + rowH), col(kField), rowH * 0.5f);
         dl->AddText(ImVec2(a.x + em() * 0.5f, a.y + (rowH - em()) * 0.5f), col(kText), pair.c_str());
     }
-    ImGui::SetCursorScreenPos(ImVec2(p.x + w - backW, p.y));
-    if (button("Full window", false, backW)) act.setMini = 0;
+    {   // No title bar here: this row moves the window, and two small buttons do the rest.
+        const float dragW = w - backW - (pair.empty() ? 0.f : pairW + em() * 0.6f) - em() * 0.3f;
+        ImGui::SetCursorScreenPos(p);
+        if (dragW > 1.f) {
+            ImGui::InvisibleButton("##minidrag", ImVec2(dragW, rowH));
+            if (ImGui::IsItemActivated()) act.miniDrag = true;
+        }
+        {   // the language pill opens the pickers, so the full window isn't needed to change them
+            const ImVec2 a(p.x + w - backW - em() * 0.6f - pairW, p.y);
+            ImGui::SetCursorScreenPos(a);
+            if (ImGui::InvisibleButton("##minipair", ImVec2(pairW, rowH))) ImGui::OpenPopup("##minilang");
+            if (ImGui::IsItemHovered()) {
+                dl->AddRect(a, ImVec2(a.x + pairW, a.y + rowH), col(kSignal), rowH * 0.5f);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", T("Change languages"));
+            }
+            ImGui::SetNextWindowPos(ImVec2(p.x, p.y + rowH + em() * 0.3f));
+            ImGui::SetNextWindowSize(ImVec2(w, 0.f));
+            if (ImGui::BeginPopup("##minilang")) {
+                if (c.engine != kVoiceChanger) {
+                    ImGui::TextColored(kSignal, "%s", T("My voice"));
+                    fieldLabel("I speak");
+                    languageCombo("##minispoken", c.spokenLang, true);
+                    if (c.engine == kTranslate) {
+                        fieldLabel("Translate to");
+                        languageCombo("##minitarget", c.targetLang, false, c.ttsModel);
+                    }
+                    gap(0.3f);
+                }
+                ImGui::TextColored(kSignal, "%s", T("Listen"));
+                fieldLabel("They speak");
+                languageCombo("##minilistenfrom", c.listen.fromLang, true);
+                fieldLabel("Translate into");
+                languageCombo("##minilistento", c.listen.toLang, false);
+                ImGui::EndPopup();
+            }
+        }
+        const auto iconButton = [&](const char* id, ImVec2 at, const char* tip) {
+            ImGui::SetCursorScreenPos(at);
+            const bool hit = ImGui::InvisibleButton(id, ImVec2(rowH, rowH));
+            if (ImGui::IsItemHovered()) {
+                dl->AddRectFilled(at, ImVec2(at.x + rowH, at.y + rowH), col(kFieldHover), rowH * 0.25f);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", tip);
+            }
+            return hit;
+        };
+        const float pen = std::max(1.f, em() * 0.09f);
+        const ImVec2 pinAt(p.x + w - backW, p.y), fullAt(p.x + w - rowH, p.y);
+        if (iconButton("##minipin", pinAt, T(c.fx.miniTop ? "Stays on top of other windows. Click to let it go behind." : "Keep on top of other windows")))
+            c.fx.miniTop = !c.fx.miniTop;
+        {   // a pin: its head is filled while the window stays on top
+            const ImVec2 o(pinAt.x + rowH * 0.5f, pinAt.y + rowH * 0.4f);
+            const ImU32 ink = col(c.fx.miniTop ? kSignal : kMuted);
+            if (c.fx.miniTop) dl->AddCircleFilled(o, rowH * 0.16f, ink, 16);
+            else dl->AddCircle(o, rowH * 0.16f, ink, 16, pen);
+            dl->AddLine(ImVec2(o.x, o.y + rowH * 0.16f), ImVec2(o.x, o.y + rowH * 0.4f), ink, pen);
+        }
+        if (iconButton("##minifull", fullAt, T("Back to the full window"))) act.setMini = 0;
+        {   // a window: an outline with its top bar
+            const float s = rowH * 0.2f;
+            const ImVec2 o(fullAt.x + rowH * 0.5f, fullAt.y + rowH * 0.5f);
+            dl->AddRect(ImVec2(o.x - s, o.y - s), ImVec2(o.x + s, o.y + s), col(kText), em() * 0.1f, 0, pen);
+            dl->AddLine(ImVec2(o.x - s, o.y - s * 0.4f), ImVec2(o.x + s, o.y - s * 0.4f), col(kText), pen);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rowH + ImGui::GetStyle().ItemSpacing.y));
+    }
     gap(0.25f);
 
     // What they just heard.
@@ -1678,6 +1746,19 @@ void miniView(UiModel& m, UiActions& act) {
             const char* lname = T("Listen");
             const float lnameW = ImGui::CalcTextSize(lname).x;
             ldl->AddText(ImVec2(hp.x + hw - lsw - em() * 0.5f - lnameW, hp.y + (lsh - ImGui::GetFontSize()) * 0.5f), col(c.listen.on ? kText : kMuted), lname);
+            if (c.listen.on || m.sampleCaptions) {  // the size of the captions below: each click is the next of four
+                const float aw = ImGui::CalcTextSize("Aa").x + em() * 0.8f;
+                const ImVec2 ap(hp.x + hw - lsw - em() * 0.5f - lnameW - em() * 0.5f - aw, hp.y);
+                ImGui::SetCursorScreenPos(ap);
+                if (ImGui::InvisibleButton("##minitext", ImVec2(aw, lsh))) c.fx.miniText = (c.fx.miniText + 1) % 4;
+                const bool ahot = ImGui::IsItemHovered();
+                if (ahot) {
+                    ldl->AddRectFilled(ap, ImVec2(ap.x + aw, ap.y + lsh), col(kFieldHover), lsh * 0.3f);
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("%s", T("Caption text size"));
+                }
+                ldl->AddText(ImVec2(ap.x + em() * 0.4f, hp.y + (lsh - ImGui::GetFontSize()) * 0.5f), col(ahot ? kText : kMuted), "Aa");
+            }
             ImGui::PopFont();
             const ImVec2 lsp(hp.x + hw - lsw, hp.y);
             ImGui::SetCursorScreenPos(ImVec2(lsp.x - em() * 0.5f - lnameW, lsp.y));
@@ -1689,38 +1770,59 @@ void miniView(UiModel& m, UiActions& act) {
                 ImGui::SetTooltip("%s", T(c.listen.on ? "Turn Listen off" : "Turn Listen on"));
             }
             const float top = hp.y + lsh + em() * 0.35f, bottom = hp.y + room;
-            if (c.listen.on && bottom - top > em() * 1.2f) {
-                // The newest lines that fit, measured from the newest backwards, then drawn oldest first so the newest sits at the bottom.
-                const float dotW = em() * 0.9f, wrapW = std::max(em() * 4.f, hw - dotW), lineGap = em() * 0.2f;
+            if ((c.listen.on || m.sampleCaptions) && bottom - top > em() * 1.2f) {
+                // The newest lines that fit, measured from the newest backwards, then drawn oldest first so the newest
+                // sits at the bottom. The mouse wheel goes back through earlier ones; a new caption returns to now.
+                static const float kSizes[] = {1.f, 1.18f, 1.4f, 0.88f};
+                ImFont* const font = ImGui::GetFont();
+                const float fs = ImGui::GetFontSize() * kSizes[c.fx.miniText % 4];
+                const float barW = em() * 0.75f, wrapW = std::max(em() * 4.f, hw - barW), lineGap = fs * 0.45f;
+                static int back = 0;       // how many of the newest lines are scrolled past
+                static uint64_t newest = 0;
+                uint64_t newestNow = 0;
+                for (auto it = m.captions.rbegin(); it != m.captions.rend(); ++it)
+                    if (!it->pending && !it->lines.empty()) { newestNow = it->id; break; }
+                if (newestNow != newest) { newest = newestNow; back = 0; }
+                if (ImGui::IsWindowHovered()) back = std::max(0, back + int(ImGui::GetIO().MouseWheel));
                 std::vector<const CaptionLine*> fit;
                 float used = 0.f;
                 bool full = false;
-                for (auto it = m.captions.rbegin(); it != m.captions.rend() && !full && fit.size() < 12; ++it) {
+                int skip = back, shown = 0;
+                for (auto it = m.captions.rbegin(); it != m.captions.rend() && !full; ++it) {
                     if (it->pending || it->lines.empty()) continue;
                     for (auto ln = it->lines.rbegin(); ln != it->lines.rend(); ++ln) {
                         if (ln->text.empty()) continue;
                         const bool person = ln->voiceId >= 0 && c.fx.voiceIds;
                         if (person && std::find(m.mutedVoices.begin(), m.mutedVoices.end(), ln->voiceId) != m.mutedVoices.end()) continue;
-                        const float h = ImGui::CalcTextSize(ln->text.c_str(), nullptr, false, wrapW).y + lineGap;
+                        ++shown;
+                        if (skip > 0) { --skip; continue; }
+                        const float h = font->CalcTextSizeA(fs, FLT_MAX, wrapW, ln->text.c_str()).y + lineGap;
                         if (!fit.empty() && used + h > bottom - top) { full = true; break; }
                         fit.push_back(&*ln);
                         used += h;
-                        if (fit.size() >= 12) break;
                     }
                 }
+                if (fit.empty() && back > 0) back = std::max(0, shown - 1);  // wheeled past the oldest one
                 if (fit.empty()) {
                     ImGui::SetCursorScreenPos(ImVec2(hp.x, bottom - ImGui::GetTextLineHeight()));
                     ImGui::TextColored(kMuted, "%s", T("Captions show up here when someone speaks."));
                 } else {
-                    float yAt = std::max(top, bottom - used);
+                    float yAt = std::max(top, bottom - used + lineGap);
                     ldl->PushClipRect(ImVec2(hp.x, top), ImVec2(hp.x + hw, bottom), true);
+                    int before = -1;  // the voice of the line above
                     for (size_t i = fit.size(); i-- > 0;) {
                         const CaptionLine& line = *fit[i];
                         const bool person = line.voiceId >= 0 && c.fx.voiceIds;
-                        const ImVec4 who = person ? kPeople[line.voiceId % 12] : kMuted;
-                        ldl->AddCircleFilled(ImVec2(hp.x + em() * 0.3f, yAt + em() * 0.62f), em() * 0.22f, col(who), 12);
-                        ldl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(hp.x + dotW, yAt), col(i == 0 ? kText : kLabel), line.text.c_str(), nullptr, wrapW);
-                        yAt += ImGui::CalcTextSize(line.text.c_str(), nullptr, false, wrapW).y + lineGap;
+                        const float h = font->CalcTextSizeA(fs, FLT_MAX, wrapW, line.text.c_str()).y;
+                        // A bar in the voice's colour down the left of what it said. The same voice carrying on keeps one bar.
+                        const bool carriesOn = person && line.voiceId == before;
+                        ldl->AddRectFilled(ImVec2(hp.x, yAt - (carriesOn ? lineGap : 0.f)), ImVec2(hp.x + std::max(2.f, em() * 0.2f), yAt + h),
+                                           col(person ? kPeople[line.voiceId % 12] : kLine));
+                        ImVec4 ink = kText;
+                        if (i != 0 || back > 0) ink.w = 0.8f;  // the newest stands out a little, the rest stay easy to read
+                        ldl->AddText(font, fs, ImVec2(hp.x + barW, yAt), col(ink), line.text.c_str(), nullptr, wrapW);
+                        yAt += h + lineGap;
+                        before = person ? line.voiceId : -1;
                     }
                     ldl->PopClipRect();
                 }
@@ -1751,6 +1853,22 @@ void miniView(UiModel& m, UiActions& act) {
     if (ImGui::InvisibleButton("##minimaster", ImVec2(sw, sh))) c.enabled = !c.enabled;
     drawSwitch(sp, sh, c.enabled, ImGui::IsItemHovered(), ImGui::GetID("##masteranim"));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T(c.enabled ? "Turn the voice changer off" : "Turn the voice changer on"));
+    {   // There is no frame to pull on, so the corner sizes the window.
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        const float grip = em() * 0.75f;
+        const ImVec2 corner(wp.x + ws.x, wp.y + ws.y);
+        ImGui::SetCursorScreenPos(ImVec2(corner.x - grip, corner.y - grip));
+        ImGui::InvisibleButton("##minisize", ImVec2(grip, grip));
+        if (ImGui::IsItemActive()) {
+            act.miniGrowX = ImGui::GetIO().MouseDelta.x;
+            act.miniGrowY = ImGui::GetIO().MouseDelta.y;
+        }
+        const bool on = ImGui::IsItemActive() || ImGui::IsItemHovered();
+        if (on) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+        for (int k = 1; k <= 2; ++k)
+            dl->AddLine(ImVec2(corner.x - grip * 0.42f * k - 2.f, corner.y - 3.f), ImVec2(corner.x - 3.f, corner.y - grip * 0.42f * k - 2.f),
+                        col(on ? kText : kMuted), 1.f);
+    }
 }
 
 // ---------------------------------------------------------------- Usage
